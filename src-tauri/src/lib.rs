@@ -70,7 +70,7 @@ fn load_image_data_url(path: String, max_width: Option<u32>) -> Result<String, S
 }
 
 #[tauri::command]
-fn start_region_selection(
+async fn start_region_selection(
     app: AppHandle,
     state: State<'_, AppState>,
     config: CaptureConfig,
@@ -82,7 +82,17 @@ fn start_region_selection(
     }
     std::thread::sleep(std::time::Duration::from_millis(160));
 
-    let snaps = capture_all_monitor_snapshots()?;
+    let snaps = match capture_all_monitor_snapshots() {
+        Ok(s) => s,
+        Err(e) => {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.show();
+                let _ = main_win.set_focus();
+            }
+            return Err(e);
+        }
+    };
+
     {
         let mut map = state.snapshots.lock().unwrap();
         map.clear();
@@ -93,7 +103,10 @@ fn start_region_selection(
 
     for snap in &snaps {
         let label = format!("selector-{}", snap.monitor_id);
-        let url = format!("index.html#selector?id={}", snap.monitor_id);
+        if let Some(existing) = app.get_webview_window(&label) {
+            let _ = existing.close();
+        }
+        let url = format!("index.html?view=selector&id={}", snap.monitor_id);
         let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
             .title("FolioSnap Selector")
             .decorations(false)
@@ -101,12 +114,19 @@ fn start_region_selection(
             .skip_taskbar(true)
             .resizable(false)
             .shadow(false)
+            .visible(false)
             .build()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                if let Some(main_win) = app.get_webview_window("main") {
+                    let _ = main_win.show();
+                }
+                e.to_string()
+            })?;
 
         let _ = win.set_position(PhysicalPosition::new(snap.x, snap.y));
         let _ = win.set_size(PhysicalSize::new(snap.width, snap.height));
         let _ = win.show();
+        let _ = win.set_focus();
     }
 
     Ok(())
@@ -130,7 +150,7 @@ fn cancel_selection(app: AppHandle) {
 }
 
 #[tauri::command]
-fn confirm_region(
+async fn confirm_region(
     app: AppHandle,
     state: State<'_, AppState>,
     region: CaptureRegion,
@@ -147,18 +167,22 @@ fn confirm_region(
 
     // 1. Click-through dashed border strictly OUTSIDE the capture region
     let pad = 4.0;
-    let border_win = WebviewWindowBuilder::new(&app, "border", WebviewUrl::App("index.html#border".into()))
-        .title("FolioSnap Border")
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .shadow(false)
-        .inner_size(region.logical_w + pad * 2.0, region.logical_h + pad * 2.0)
-        .position(region.logical_x - pad, region.logical_y - pad)
-        .build()
-        .map_err(|e| e.to_string())?;
+    let border_win = WebviewWindowBuilder::new(
+        &app,
+        "border",
+        WebviewUrl::App("index.html?view=border".into()),
+    )
+    .title("FolioSnap Border")
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .shadow(false)
+    .inner_size(region.logical_w + pad * 2.0, region.logical_h + pad * 2.0)
+    .position(region.logical_x - pad, region.logical_y - pad)
+    .build()
+    .map_err(|e| e.to_string())?;
     let _ = border_win.set_ignore_cursor_events(true);
 
     // 2. Draggable mini control bar
@@ -166,7 +190,7 @@ fn confirm_region(
         CaptureMode::Page => "page",
         CaptureMode::Scroll => "scroll",
     };
-    let bar_url = format!("index.html#minibar?mode={mode_q}");
+    let bar_url = format!("index.html?view=minibar&mode={mode_q}");
     let bar_w = if cfg.capture_mode == CaptureMode::Page { 540.0 } else { 470.0 };
     let bar_h = 84.0;
     let bar_y = (region.logical_y + region.logical_h + 10.0).max(12.0);
@@ -212,7 +236,7 @@ fn request_manual_snap(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn finish_monitoring(app: AppHandle, state: State<'_, AppState>) -> Result<Option<ReviewPayload>, String> {
+async fn finish_monitoring(app: AppHandle, state: State<'_, AppState>) -> Result<Option<ReviewPayload>, String> {
     if let Some(win) = app.get_webview_window("border") {
         let _ = win.close();
     }
@@ -268,15 +292,15 @@ fn finish_monitoring(app: AppHandle, state: State<'_, AppState>) -> Result<Optio
     }
 
     if has_content {
-        let (label, hash, w, h) = if payload.is_scroll {
-            ("scroll-review", "index.html#scroll-review", 1020.0, 740.0)
+        let (label, url, w, h) = if payload.is_scroll {
+            ("scroll-review", "index.html?view=scroll-review", 1020.0, 740.0)
         } else {
-            ("review", "index.html#review", 1100.0, 720.0)
+            ("review", "index.html?view=review", 1100.0, 720.0)
         };
         if let Some(existing) = app.get_webview_window(label) {
             let _ = existing.close();
         }
-        let _ = WebviewWindowBuilder::new(&app, label, WebviewUrl::App(hash.into()))
+        let _ = WebviewWindowBuilder::new(&app, label, WebviewUrl::App(url.into()))
             .title("素拓 · 复核与导出")
             .decorations(false)
             .transparent(true)

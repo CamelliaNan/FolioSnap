@@ -219,7 +219,11 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
   });
 
   const triggerSelect = async () => {
-    await invoke("start_region_selection", { config: collectConfig() });
+    try {
+      await invoke("start_region_selection", { config: collectConfig() });
+    } catch (err) {
+      alert(`启动框选失败：${String(err)}`);
+    }
   };
 
   $("btn-start").onclick = triggerSelect;
