@@ -1,0 +1,411 @@
+pub mod capture;
+pub mod config;
+pub mod detector;
+pub mod pdf_export;
+pub mod stitcher;
+
+use crate::capture::{
+    capture_all_monitor_snapshots, spawn_page_worker, spawn_scroll_worker, ActiveSession,
+    MonitorSnapshot,
+};
+use crate::config::{default_output_dir, CaptureConfig, CaptureMode, CaptureRegion};
+use crate::pdf_export::{write_images_to_pdf, write_rgba_pages_to_pdf};
+use crate::stitcher::smart_split_image;
+use chrono::Local;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{atomic::Ordering, Mutex};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    WebviewWindowBuilder,
+};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+#[derive(Default)]
+struct AppState {
+    config: Mutex<CaptureConfig>,
+    snapshots: Mutex<HashMap<u32, MonitorSnapshot>>,
+    active_session: Mutex<Option<ActiveSession>>,
+    last_review: Mutex<Option<ReviewPayload>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewPayload {
+    pub is_scroll: bool,
+    pub session_dir: String,
+    pub prefix: String,
+    pub image_paths: Vec<String>,
+    pub stitched_path: Option<String>,
+    pub stitch_count: u32,
+}
+
+#[tauri::command]
+fn get_default_config() -> CaptureConfig {
+    CaptureConfig::default()
+}
+
+#[tauri::command]
+fn get_default_output_dir() -> String {
+    default_output_dir().to_string_lossy().to_string()
+}
+
+#[tauri::command]
+fn get_monitor_snapshot(state: State<'_, AppState>, monitor_id: u32) -> Option<MonitorSnapshot> {
+    state.snapshots.lock().unwrap().get(&monitor_id).cloned()
+}
+
+#[tauri::command]
+fn get_review_payload(state: State<'_, AppState>) -> Option<ReviewPayload> {
+    state.last_review.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn load_image_data_url(path: String, max_width: Option<u32>) -> Result<String, String> {
+    let img = image::open(&path)
+        .map_err(|e| format!("读取图片失败: {e}"))?
+        .to_rgba8();
+    capture::encode_rgba_data_url(&img, max_width, Some(88))
+}
+
+#[tauri::command]
+fn start_region_selection(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: CaptureConfig,
+) -> Result<(), String> {
+    *state.config.lock().unwrap() = config;
+
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.hide();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(160));
+
+    let snaps = capture_all_monitor_snapshots()?;
+    {
+        let mut map = state.snapshots.lock().unwrap();
+        map.clear();
+        for s in &snaps {
+            map.insert(s.monitor_id, s.clone());
+        }
+    }
+
+    for snap in &snaps {
+        let label = format!("selector-{}", snap.monitor_id);
+        let url = format!("index.html#selector?id={}", snap.monitor_id);
+        let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+            .title("FolioSnap Selector")
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(false)
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let _ = win.set_position(PhysicalPosition::new(snap.x, snap.y));
+        let _ = win.set_size(PhysicalSize::new(snap.width, snap.height));
+        let _ = win.show();
+    }
+
+    Ok(())
+}
+
+fn close_all_selectors(app: &AppHandle) {
+    for (label, win) in app.webview_windows() {
+        if label.starts_with("selector-") {
+            let _ = win.close();
+        }
+    }
+}
+
+#[tauri::command]
+fn cancel_selection(app: AppHandle) {
+    close_all_selectors(&app);
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+    }
+}
+
+#[tauri::command]
+fn confirm_region(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    region: CaptureRegion,
+) -> Result<(), String> {
+    close_all_selectors(&app);
+
+    let cfg = state.config.lock().unwrap().clone();
+    let ts = Local::now().format("%Y%m%d_%H%M%S").to_string();
+    let folder_prefix = match cfg.capture_mode {
+        CaptureMode::Page => "PPT",
+        CaptureMode::Scroll => "Scroll",
+    };
+    let session_dir = PathBuf::from(&cfg.output_dir).join(format!("{folder_prefix}_{ts}"));
+
+    // 1. Click-through dashed border strictly OUTSIDE the capture region
+    let pad = 4.0;
+    let border_win = WebviewWindowBuilder::new(&app, "border", WebviewUrl::App("index.html#border".into()))
+        .title("FolioSnap Border")
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .inner_size(region.logical_w + pad * 2.0, region.logical_h + pad * 2.0)
+        .position(region.logical_x - pad, region.logical_y - pad)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let _ = border_win.set_ignore_cursor_events(true);
+
+    // 2. Draggable mini control bar
+    let mode_q = match cfg.capture_mode {
+        CaptureMode::Page => "page",
+        CaptureMode::Scroll => "scroll",
+    };
+    let bar_url = format!("index.html#minibar?mode={mode_q}");
+    let bar_w = if cfg.capture_mode == CaptureMode::Page { 540.0 } else { 470.0 };
+    let bar_h = 84.0;
+    let bar_y = (region.logical_y + region.logical_h + 10.0).max(12.0);
+    let _minibar = WebviewWindowBuilder::new(&app, "minibar", WebviewUrl::App(bar_url.into()))
+        .title("FolioSnap Monitor")
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .inner_size(bar_w, bar_h)
+        .position(region.logical_x.max(12.0), bar_y)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    // 3. Start background Rust worker
+    let session = match cfg.capture_mode {
+        CaptureMode::Page => spawn_page_worker(app.clone(), region, session_dir, cfg),
+        CaptureMode::Scroll => spawn_scroll_worker(app.clone(), region, session_dir, cfg),
+    };
+    *state.active_session.lock().unwrap() = Some(session);
+
+    Ok(())
+}
+
+#[tauri::command]
+fn toggle_pause(state: State<'_, AppState>) -> bool {
+    if let Some(sess) = state.active_session.lock().unwrap().as_ref() {
+        let prev = sess.paused_flag.load(Ordering::Relaxed);
+        let next = !prev;
+        sess.paused_flag.store(next, Ordering::Relaxed);
+        return next;
+    }
+    false
+}
+
+#[tauri::command]
+fn request_manual_snap(state: State<'_, AppState>) {
+    if let Some(sess) = state.active_session.lock().unwrap().as_ref() {
+        sess.manual_snap_flag.store(true, Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
+fn finish_monitoring(app: AppHandle, state: State<'_, AppState>) -> Result<Option<ReviewPayload>, String> {
+    if let Some(win) = app.get_webview_window("border") {
+        let _ = win.close();
+    }
+    if let Some(win) = app.get_webview_window("minibar") {
+        let _ = win.close();
+    }
+
+    let sess_opt = state.active_session.lock().unwrap().take();
+    let Some(mut sess) = sess_opt else {
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.show();
+        }
+        return Ok(None);
+    };
+
+    sess.stop_flag.store(true, Ordering::Relaxed);
+    if let Some(handle) = sess.join_handle.take() {
+        let _ = handle.join();
+    }
+
+    let payload = ReviewPayload {
+        is_scroll: sess.is_scroll,
+        session_dir: sess.session_dir.to_string_lossy().to_string(),
+        prefix: sess.prefix,
+        image_paths: sess
+            .saved_paths
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        stitched_path: sess
+            .stitched_path
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string()),
+        stitch_count: *sess.stitch_count.lock().unwrap(),
+    };
+
+    let has_content = if payload.is_scroll {
+        payload.stitched_path.is_some()
+    } else {
+        !payload.image_paths.is_empty()
+    };
+
+    *state.last_review.lock().unwrap() = Some(payload.clone());
+
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.show();
+        let _ = main_win.set_focus();
+        let _ = main_win.emit("session-finished", payload.clone());
+    }
+
+    if has_content {
+        let (label, hash, w, h) = if payload.is_scroll {
+            ("scroll-review", "index.html#scroll-review", 1020.0, 740.0)
+        } else {
+            ("review", "index.html#review", 1100.0, 720.0)
+        };
+        if let Some(existing) = app.get_webview_window(label) {
+            let _ = existing.close();
+        }
+        let _ = WebviewWindowBuilder::new(&app, label, WebviewUrl::App(hash.into()))
+            .title("素拓 · 复核与导出")
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .inner_size(w, h)
+            .center()
+            .build();
+    }
+
+    Ok(Some(payload))
+}
+
+#[tauri::command]
+fn finalize_slides(
+    session_dir: String,
+    kept_paths: Vec<String>,
+    deleted_paths: Vec<String>,
+    prefix: String,
+    renumber: bool,
+) -> Result<Vec<String>, String> {
+    for p in &deleted_paths {
+        let _ = std::fs::remove_file(p);
+    }
+    if !renumber || kept_paths.is_empty() {
+        return Ok(kept_paths);
+    }
+
+    let dir = PathBuf::from(&session_dir);
+    let mut temps = Vec::new();
+    for (idx, src) in kept_paths.iter().enumerate() {
+        let src_p = PathBuf::from(src);
+        if !src_p.exists() {
+            continue;
+        }
+        let ext = src_p
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("png")
+            .to_lowercase();
+        let tmp = dir.join(format!(".__tmp_renum_{:04}.{}", idx + 1, ext));
+        std::fs::rename(&src_p, &tmp).map_err(|e| e.to_string())?;
+        temps.push((tmp, ext));
+    }
+
+    let mut finals = Vec::new();
+    for (idx, (tmp, ext)) in temps.into_iter().enumerate() {
+        let dst = dir.join(format!("{}{:03}.{}", prefix, idx + 1, ext));
+        std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
+        finals.push(dst.to_string_lossy().to_string());
+    }
+    Ok(finals)
+}
+
+#[tauri::command]
+fn export_slides_pdf(image_paths: Vec<String>, output_pdf: String) -> Result<usize, String> {
+    let mut imgs = Vec::with_capacity(image_paths.len());
+    for p in &image_paths {
+        let im = image::open(p).map_err(|e| format!("读取 {p} 失败: {e}"))?;
+        imgs.push(im);
+    }
+    let count = imgs.len();
+    write_images_to_pdf(&imgs, &PathBuf::from(&output_pdf))?;
+    Ok(count)
+}
+
+#[tauri::command]
+fn export_stitched_smart_pdf(stitched_path: String, output_pdf: String) -> Result<usize, String> {
+    let rgba = image::open(&stitched_path)
+        .map_err(|e| format!("读取长图失败: {e}"))?
+        .to_rgba8();
+    let pages = smart_split_image(&rgba, 1.414);
+    let count = pages.len();
+    write_rgba_pages_to_pdf(&pages, &PathBuf::from(&output_pdf))?;
+    Ok(count)
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .manage(AppState::default())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    let state = app.state::<AppState>();
+                    if shortcut.matches(Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyA) {
+                        let _ = app.emit("hotkey-select", ());
+                    } else if shortcut.matches(Modifiers::empty(), Code::F7) {
+                        if let Some(sess) = state.active_session.lock().unwrap().as_ref() {
+                            sess.manual_snap_flag.store(true, Ordering::Relaxed);
+                        }
+                    } else if shortcut.matches(Modifiers::empty(), Code::F8) {
+                        let _ = app.emit("hotkey-pause", ());
+                    } else if shortcut.matches(Modifiers::empty(), Code::F9) {
+                        let _ = app.emit("hotkey-finish", ());
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            let gs = app.global_shortcut();
+            let _ = gs.register(Shortcut::new(
+                Some(Modifiers::CONTROL | Modifiers::SHIFT),
+                Code::KeyA,
+            ));
+            let _ = gs.register(Shortcut::new(None, Code::F7));
+            let _ = gs.register(Shortcut::new(None, Code::F8));
+            let _ = gs.register(Shortcut::new(None, Code::F9));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_default_config,
+            get_default_output_dir,
+            get_monitor_snapshot,
+            get_review_payload,
+            load_image_data_url,
+            start_region_selection,
+            cancel_selection,
+            confirm_region,
+            toggle_pause,
+            request_manual_snap,
+            finish_monitoring,
+            finalize_slides,
+            export_slides_pdf,
+            export_stitched_smart_pdf,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running FolioSnap");
+}

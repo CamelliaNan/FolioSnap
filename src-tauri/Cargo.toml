@@ -1,0 +1,35 @@
+[package]
+name = "foliosnap"
+version = "2.0.0"
+description = "素拓 (FolioSnap) - Lightweight cross-platform watch & scroll screenshot tool"
+authors = ["CamelliaNan"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "foliosnap_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+xcap = "0.0.14"
+enigo = "0.3"
+chrono = "0.4"
+base64 = "0.22"
+dirs = "5"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
