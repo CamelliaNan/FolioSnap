@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { LogicalSize, getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openPath } from "@tauri-apps/plugin-opener";
 import type { CaptureConfig, ReviewPayload } from "../types";
@@ -151,6 +151,16 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     }
   };
 
+  const fitWindowHeight = async () => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const titleBar = document.querySelector(".title-bar") as HTMLElement | null;
+    const bodyStack = document.querySelector(".body-stack") as HTMLElement | null;
+    if (!titleBar || !bodyStack) return;
+    // 32px accounts for .window-frame top/bottom shadow padding (12 + 18) + 2px border
+    const exactH = Math.ceil(titleBar.offsetHeight + bodyStack.scrollHeight + 32);
+    await win.setSize(new LogicalSize(560, exactH));
+  };
+
   $("mode-page").onclick = () => {
     currentMode = "page";
     $("mode-page").classList.add("active");
@@ -158,6 +168,7 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     $("card-page-settings").style.display = "block";
     $("card-scroll-settings").style.display = "none";
     $("hint-text").textContent = "快捷键：F7 补截 · F8 暂停/继续 · F9 完成截取";
+    void fitWindowHeight();
   };
 
   $("mode-scroll").onclick = () => {
@@ -167,6 +178,7 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     $("card-page-settings").style.display = "none";
     $("card-scroll-settings").style.display = "block";
     $("hint-text").textContent = "快捷键：F8 暂停/继续滚动 · F9 完成拼接并复核";
+    void fitWindowHeight();
   };
 
   $("sub-manual").onclick = () => {
@@ -176,6 +188,7 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     $("auto-params").classList.add("disabled-block");
     $("scroll-desc").textContent =
       "你正常向下滚动浏览，后台实时匹配位移并无缝拼接增量画面，滚太快会自动提醒回滚。";
+    void fitWindowHeight();
   };
 
   $("sub-auto").onclick = () => {
@@ -185,6 +198,7 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     $("auto-params").classList.remove("disabled-block");
     $("scroll-desc").textContent =
       "框选确认后将自动向选区发送滚轮事件并逐段拼接，滚动到底部后自动停止。";
+    void fitWindowHeight();
   };
 
   const collectConfig = (): CaptureConfig => ({
@@ -217,5 +231,8 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
   await listen<ReviewPayload>("session-finished", (ev) => {
     lastSessionDir = ev.payload.sessionDir;
     $("btn-last-dir").style.display = "inline-block";
+    void fitWindowHeight();
   });
+
+  await fitWindowHeight();
 }

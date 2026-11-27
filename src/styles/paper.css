@@ -147,12 +147,11 @@ body,
 
 /* Main content body */
 .body-stack {
-  flex: 1;
   padding: 18px 22px 16px 22px;
   display: flex;
   flex-direction: column;
-  gap: 15px;
-  overflow-y: auto;
+  gap: 14px;
+  overflow: hidden;
 }
 
 .paper-card {
@@ -376,7 +375,6 @@ select:focus {
 }
 
 .footer-row {
-  margin-top: auto;
   padding-top: 2px;
   display: flex;
   align-items: center;
