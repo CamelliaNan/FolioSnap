@@ -2,11 +2,40 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { LogicalSize, getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { CaptureConfig, ReviewPayload } from "../types";
+import type { CaptureConfig, HistoryRecord } from "../types";
+
+const ICON_SETTINGS = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>`;
+const ICON_MINIMIZE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="8" x2="13" y2="8"/></svg>`;
+const ICON_CLOSE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3.5" y1="3.5" x2="12.5" y2="12.5"/><line x1="12.5" y1="3.5" x2="3.5" y2="12.5"/></svg>`;
+
+function formatKeyEventToShortcut(e: KeyboardEvent): string | null {
+  const ignored = new Set(["Control", "Shift", "Alt", "Meta"]);
+  if (ignored.has(e.key)) return null;
+
+  const mods: string[] = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Super");
+
+  let keyPart = "";
+  if (/^Key[A-Z]$/.test(e.code)) {
+    keyPart = e.code.slice(3);
+  } else if (/^Digit[0-9]$/.test(e.code)) {
+    keyPart = e.code.slice(5);
+  } else if (/^F([1-9]|1[0-2])$/.test(e.code)) {
+    keyPart = e.code;
+  } else {
+    return null;
+  }
+
+  // Require at least one modifier unless it's a function key (F1-F12)
+  if (mods.length === 0 && !keyPart.startsWith("F")) return null;
+  return [...mods, keyPart].join("+");
+}
 
 export async function renderMainView(root: HTMLElement): Promise<void> {
-  const cfg = await invoke<CaptureConfig>("get_default_config");
-  let lastSessionDir: string | null = null;
+  let cfg = await invoke<CaptureConfig>("get_default_config");
 
   root.innerHTML = `
     <div class="window-frame">
@@ -18,8 +47,9 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
             <span class="win-subtitle">FolioSnap · 注视截取与长卷拼接</span>
           </div>
           <div class="win-controls">
-            <button class="win-btn" id="btn-min" title="最小化">—</button>
-            <button class="win-btn close" id="btn-close" title="关闭">×</button>
+            <button class="win-btn" id="btn-settings" title="设置">${ICON_SETTINGS}</button>
+            <button class="win-btn" id="btn-min" title="最小化">${ICON_MINIMIZE}</button>
+            <button class="win-btn close" id="btn-close" title="关闭">${ICON_CLOSE}</button>
           </div>
         </div>
 
@@ -98,11 +128,59 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
             </div>
           </div>
 
-          <button class="btn-primary-cta" id="btn-start">框选监控区域  (Ctrl+Shift+A)</button>
+          <button class="btn-primary-cta" id="btn-start">框选监视区域</button>
 
           <div class="footer-row">
             <span id="hint-text">快捷键：F7 补截 · F8 暂停/继续 · F9 完成截取</span>
-            <button class="btn" id="btn-last-dir" style="display:none;padding:4px 9px;font-size:11px;">打开上次目录</button>
+            <button class="btn" id="btn-history" style="display:none;padding:4px 10px;font-size:11.5px;">历史记录</button>
+          </div>
+        </div>
+
+        <!-- Settings Modal -->
+        <div class="modal-backdrop" id="modal-settings">
+          <div class="modal-card">
+            <div class="modal-head">
+              <span class="modal-title">偏好设置与缓存管理</span>
+              <button class="win-btn close" id="btn-close-settings" title="关闭">${ICON_CLOSE}</button>
+            </div>
+            <div class="modal-body">
+              <div class="section-title" style="margin-bottom:4px;">全局框选快捷键（默认关闭，防冲突）</div>
+              <label class="check-item">
+                <input type="checkbox" id="cb-shortcut-en" />
+                启用自定义全局快捷键触发「框选监视区域」
+              </label>
+              <div class="form-row" id="row-shortcut">
+                <span class="form-label">快捷键组合</span>
+                <input type="text" id="input-shortcut" class="shortcut-recorder" readonly title="点击后直接按下快捷键组合" />
+                <button class="btn btn-ink" id="btn-save-shortcut">应用</button>
+              </div>
+              <div class="status-msg" id="shortcut-status"></div>
+
+              <div class="section-title" style="margin-top:4px;margin-bottom:4px;">本地缓存管理</div>
+              <div class="desc-note" style="margin:0;">
+                主菜单自定义参数会自动保存在本地，下次启动沿用。清理操作仅清除记录与配置缓存，不会删除磁盘上的截图文件。
+              </div>
+              <div class="form-row" style="justify-content:flex-end;margin-top:4px;">
+                <button class="btn" id="btn-reset-cache">重置参数缓存</button>
+                <button class="btn btn-red" id="btn-clear-history">清空历史记录</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- History Modal -->
+        <div class="modal-backdrop" id="modal-history">
+          <div class="modal-card">
+            <div class="modal-head">
+              <span class="modal-title">历史截取记录（点击任意记录重新编辑与导出 PDF）</span>
+              <button class="win-btn close" id="btn-close-history" title="关闭">${ICON_CLOSE}</button>
+            </div>
+            <div class="modal-body">
+              <div class="history-list" id="history-list"></div>
+              <div class="desc-note" style="margin:0;">
+                仅显示本地仍可访问的记录；移除或改名仅修改记录列表，不会影响磁盘中的原图文件。
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -124,80 +202,78 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
   const inputDelay = $<HTMLInputElement>("input-delay");
   const cbSticky = $<HTMLInputElement>("cb-sticky");
 
-  // Hydrate defaults
-  inputDir.value = cfg.outputDir;
-  selectFmt.value = cfg.imageFormat;
-  inputPrefix.value = cfg.filenamePrefix;
-  inputStability.value = String(cfg.stabilityMs);
-  inputChange.value = (cfg.changeRatioThreshold * 100).toFixed(1);
-  inputWhite.value = (cfg.whiteRatioThreshold * 100).toFixed(1);
-  cbFirst.checked = cfg.captureFirstFrame;
-  cbDedup.checked = cfg.enableDedup;
-  inputStep.value = String(cfg.scrollAutoStepNotches);
-  inputDelay.value = String(cfg.scrollAutoDelayMs);
-  cbSticky.checked = cfg.scrollAutoStickyDetect;
+  const cbShortcutEn = $<HTMLInputElement>("cb-shortcut-en");
+  const inputShortcut = $<HTMLInputElement>("input-shortcut");
+  const rowShortcut = $("row-shortcut");
+  const shortcutStatus = $("shortcut-status");
 
-  let currentMode: "page" | "scroll" = "page";
-  let currentSubmode: "manual" | "auto" = "manual";
-
-  $("btn-min").onclick = () => win.minimize();
-  $("btn-close").onclick = () => win.close();
-
-  $("btn-browse").onclick = async () => {
-    const selected = await open({ directory: true, defaultPath: inputDir.value });
-    if (typeof selected === "string" && selected) {
-      inputDir.value = selected;
-    }
-  };
+  let currentMode: "page" | "scroll" = cfg.captureMode;
+  let currentSubmode: "manual" | "auto" = cfg.scrollSubmode;
+  let saveTimer: number | null = null;
 
   const fitWindowHeight = async () => {
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const titleBar = document.querySelector(".title-bar") as HTMLElement | null;
     const bodyStack = document.querySelector(".body-stack") as HTMLElement | null;
     if (!titleBar || !bodyStack) return;
-    // 32px accounts for .window-frame top/bottom shadow padding (12 + 18) + 2px border
     const exactH = Math.ceil(titleBar.offsetHeight + bodyStack.scrollHeight + 32);
     await win.setSize(new LogicalSize(560, exactH));
   };
 
-  $("mode-page").onclick = () => {
-    currentMode = "page";
-    $("mode-page").classList.add("active");
-    $("mode-scroll").classList.remove("active");
-    $("card-page-settings").style.display = "block";
-    $("card-scroll-settings").style.display = "none";
-    $("hint-text").textContent = "快捷键：F7 补截 · F8 暂停/继续 · F9 完成截取";
+  const applyModeUI = (mode: "page" | "scroll") => {
+    currentMode = mode;
+    if (mode === "page") {
+      $("mode-page").classList.add("active");
+      $("mode-scroll").classList.remove("active");
+      $("card-page-settings").style.display = "block";
+      $("card-scroll-settings").style.display = "none";
+      $("hint-text").textContent = "快捷键：F7 补截 · F8 暂停/继续 · F9 完成截取";
+    } else {
+      $("mode-scroll").classList.add("active");
+      $("mode-page").classList.remove("active");
+      $("card-page-settings").style.display = "none";
+      $("card-scroll-settings").style.display = "block";
+      $("hint-text").textContent = "快捷键：F8 暂停/继续滚动 · F9 完成拼接并复核";
+    }
     void fitWindowHeight();
   };
 
-  $("mode-scroll").onclick = () => {
-    currentMode = "scroll";
-    $("mode-scroll").classList.add("active");
-    $("mode-page").classList.remove("active");
-    $("card-page-settings").style.display = "none";
-    $("card-scroll-settings").style.display = "block";
-    $("hint-text").textContent = "快捷键：F8 暂停/继续滚动 · F9 完成拼接并复核";
+  const applySubmodeUI = (sub: "manual" | "auto") => {
+    currentSubmode = sub;
+    if (sub === "manual") {
+      $("sub-manual").classList.add("active");
+      $("sub-auto").classList.remove("active");
+      $("auto-params").classList.add("disabled-block");
+      $("scroll-desc").textContent =
+        "你正常向下滚动浏览，后台实时匹配位移并无缝拼接增量画面，滚太快会自动提醒回滚。";
+    } else {
+      $("sub-auto").classList.add("active");
+      $("sub-manual").classList.remove("active");
+      $("auto-params").classList.remove("disabled-block");
+      $("scroll-desc").textContent =
+        "框选确认后将自动向选区发送滚轮事件并逐段拼接，滚动到底部后自动停止。";
+    }
     void fitWindowHeight();
   };
 
-  $("sub-manual").onclick = () => {
-    currentSubmode = "manual";
-    $("sub-manual").classList.add("active");
-    $("sub-auto").classList.remove("active");
-    $("auto-params").classList.add("disabled-block");
-    $("scroll-desc").textContent =
-      "你正常向下滚动浏览，后台实时匹配位移并无缝拼接增量画面，滚太快会自动提醒回滚。";
-    void fitWindowHeight();
-  };
-
-  $("sub-auto").onclick = () => {
-    currentSubmode = "auto";
-    $("sub-auto").classList.add("active");
-    $("sub-manual").classList.remove("active");
-    $("auto-params").classList.remove("disabled-block");
-    $("scroll-desc").textContent =
-      "框选确认后将自动向选区发送滚轮事件并逐段拼接，滚动到底部后自动停止。";
-    void fitWindowHeight();
+  const hydrateFromConfig = (c: CaptureConfig) => {
+    cfg = c;
+    inputDir.value = c.outputDir;
+    selectFmt.value = c.imageFormat;
+    inputPrefix.value = c.filenamePrefix;
+    inputStability.value = String(c.stabilityMs);
+    inputChange.value = (c.changeRatioThreshold * 100).toFixed(1);
+    inputWhite.value = (c.whiteRatioThreshold * 100).toFixed(1);
+    cbFirst.checked = c.captureFirstFrame;
+    cbDedup.checked = c.enableDedup;
+    inputStep.value = String(c.scrollAutoStepNotches);
+    inputDelay.value = String(c.scrollAutoDelayMs);
+    cbSticky.checked = c.scrollAutoStickyDetect;
+    cbShortcutEn.checked = c.selectShortcutEnabled;
+    inputShortcut.value = c.selectShortcut || "Ctrl+Alt+A";
+    rowShortcut.classList.toggle("disabled-block", !c.selectShortcutEnabled);
+    applyModeUI(c.captureMode);
+    applySubmodeUI(c.scrollSubmode);
   };
 
   const collectConfig = (): CaptureConfig => ({
@@ -212,10 +288,62 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     whiteRatioThreshold: Math.min(0.999, Math.max(0.8, (Number(inputWhite.value) || 97.5) / 100)),
     captureFirstFrame: cbFirst.checked,
     enableDedup: cbDedup.checked,
-    scrollAutoStepNotches: Math.max(1, Number(inputStep.value) || 3),
-    scrollAutoDelayMs: Math.max(150, Number(inputDelay.value) || 450),
+    scrollAutoStepNotches: Math.max(1, Number(inputStep.value) || 2),
+    scrollAutoDelayMs: Math.max(150, Number(inputDelay.value) || 800),
     scrollAutoStickyDetect: cbSticky.checked,
   });
+
+  const schedulePersistConfig = () => {
+    if (saveTimer !== null) window.clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(() => {
+      void invoke("save_user_config", { config: collectConfig() });
+    }, 250);
+  };
+
+  // Auto-save whenever any form parameter changes
+  for (const el of [
+    inputDir,
+    selectFmt,
+    inputPrefix,
+    inputStability,
+    inputChange,
+    inputWhite,
+    cbFirst,
+    cbDedup,
+    inputStep,
+    inputDelay,
+    cbSticky,
+  ]) {
+    el.addEventListener("change", schedulePersistConfig);
+  }
+
+  $("btn-min").onclick = () => void win.minimize();
+  $("btn-close").onclick = () => void win.close();
+
+  $("btn-browse").onclick = async () => {
+    const selected = await open({ directory: true, defaultPath: inputDir.value });
+    if (typeof selected === "string" && selected) {
+      inputDir.value = selected;
+      schedulePersistConfig();
+    }
+  };
+
+  $("mode-page").onclick = () => {
+    applyModeUI("page");
+    schedulePersistConfig();
+  };
+  $("mode-scroll").onclick = () => {
+    applyModeUI("scroll");
+    schedulePersistConfig();
+  };
+  $("sub-manual").onclick = () => {
+    applySubmodeUI("manual");
+    schedulePersistConfig();
+  };
+  $("sub-auto").onclick = () => {
+    applySubmodeUI("auto");
+    schedulePersistConfig();
+  };
 
   const triggerSelect = async () => {
     try {
@@ -224,31 +352,187 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
       alert(`启动框选失败：${String(err)}`);
     }
   };
-
   $("btn-start").onclick = triggerSelect;
-  $("btn-last-dir").onclick = async () => {
-    if (!lastSessionDir) return;
-    try {
-      await invoke("open_folder", { path: lastSessionDir });
-    } catch (err) {
-      alert(`打开目录失败：${String(err)}`);
+
+  // --- Settings Modal ---
+  const modalSettings = $("modal-settings");
+  let isRecordingShortcut = false;
+
+  const setShortcutFeedback = (msg: string, isErr = false) => {
+    shortcutStatus.textContent = msg;
+    shortcutStatus.classList.toggle("err", isErr);
+  };
+
+  $("btn-settings").onclick = () => {
+    setShortcutFeedback("");
+    modalSettings.classList.add("open");
+  };
+  $("btn-close-settings").onclick = () => {
+    isRecordingShortcut = false;
+    inputShortcut.classList.remove("recording");
+    modalSettings.classList.remove("open");
+  };
+
+  cbShortcutEn.onchange = async () => {
+    const enabled = cbShortcutEn.checked;
+    rowShortcut.classList.toggle("disabled-block", !enabled);
+    if (!enabled) {
+      try {
+        cfg = await invoke<CaptureConfig>("update_select_shortcut", {
+          enabled: false,
+          shortcut: inputShortcut.value,
+        });
+        setShortcutFeedback("已关闭全局框选快捷键");
+      } catch (err) {
+        setShortcutFeedback(String(err), true);
+      }
+    } else {
+      setShortcutFeedback("请确认或录入快捷键后点击「应用」");
     }
   };
 
-  // Local keyboard fallback when main window has focus (in case another app owns global Ctrl+Shift+A)
+  inputShortcut.onclick = () => {
+    isRecordingShortcut = true;
+    inputShortcut.classList.add("recording");
+    inputShortcut.value = "请按下组合键...";
+    setShortcutFeedback("例如 Ctrl+Alt+S / Alt+Q / F6");
+  };
+
   window.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey && e.shiftKey && e.code === "KeyA") || (e.ctrlKey && e.altKey && e.code === "KeyA")) {
-      e.preventDefault();
-      void triggerSelect();
+    if (!isRecordingShortcut) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      isRecordingShortcut = false;
+      inputShortcut.classList.remove("recording");
+      inputShortcut.value = cfg.selectShortcut || "Ctrl+Alt+A";
+      setShortcutFeedback("");
+      return;
+    }
+    const combo = formatKeyEventToShortcut(e);
+    if (combo) {
+      inputShortcut.value = combo;
+      isRecordingShortcut = false;
+      inputShortcut.classList.remove("recording");
+      setShortcutFeedback(`已录入 ${combo}，点击「应用」生效`);
     }
   });
 
-  await listen("hotkey-select", () => void triggerSelect());
-  await listen<ReviewPayload>("session-finished", (ev) => {
-    lastSessionDir = ev.payload.sessionDir;
-    $("btn-last-dir").style.display = "inline-block";
-    void fitWindowHeight();
-  });
+  $("btn-save-shortcut").onclick = async () => {
+    const sc = inputShortcut.value.trim();
+    if (!sc || sc.includes("请按下")) {
+      setShortcutFeedback("请先点击输入框录入有效快捷键", true);
+      return;
+    }
+    try {
+      cfg = await invoke<CaptureConfig>("update_select_shortcut", {
+        enabled: cbShortcutEn.checked,
+        shortcut: sc,
+      });
+      setShortcutFeedback(`已生效：全局按 ${sc} 即可框选监视区域`);
+    } catch (err) {
+      setShortcutFeedback(String(err), true);
+    }
+  };
 
+  $("btn-reset-cache").onclick = async () => {
+    const fresh = await invoke<CaptureConfig>("reset_config_cache");
+    hydrateFromConfig(fresh);
+    setShortcutFeedback("已重置所有参数为默认值");
+  };
+
+  $("btn-clear-history").onclick = async () => {
+    await invoke("clear_history_records");
+    await refreshHistoryButton();
+    setShortcutFeedback("已清空历史记录列表（本地截图文件未受影响）");
+  };
+
+  // --- History Modal ---
+  const modalHistory = $("modal-history");
+  const historyListEl = $("history-list");
+  const btnHistory = $("btn-history");
+  let cachedHistory: HistoryRecord[] = [];
+
+  const renderHistoryItems = (records: HistoryRecord[]) => {
+    cachedHistory = records;
+    if (records.length === 0) {
+      btnHistory.style.display = "none";
+      modalHistory.classList.remove("open");
+      return;
+    }
+    btnHistory.style.display = "inline-block";
+    btnHistory.textContent = `历史记录 (${records.length})`;
+
+    historyListEl.innerHTML = "";
+    for (const rec of records) {
+      const row = document.createElement("div");
+      row.className = "history-item";
+      const unit = rec.isScroll ? `${rec.itemCount} 段长图` : `${rec.itemCount} 张截图`;
+      row.innerHTML = `
+        <div class="history-main">
+          <div class="history-top">
+            <span class="mode-tag ${rec.isScroll ? "scroll" : ""}">${rec.isScroll ? "滚动" : "翻页"}</span>
+            <span class="history-name"></span>
+          </div>
+          <div class="history-meta">${rec.createdAt} · ${unit}</div>
+        </div>
+        <div class="history-actions">
+          <button class="btn btn-xs btn-ink act-open">编辑</button>
+          <button class="btn btn-xs act-rename">改名</button>
+          <button class="btn btn-xs act-remove">移除</button>
+        </div>
+      `;
+      (row.querySelector(".history-name") as HTMLElement).textContent = rec.title;
+
+      const openRec = async () => {
+        try {
+          modalHistory.classList.remove("open");
+          await invoke("open_history_review", { id: rec.id });
+        } catch (err) {
+          alert(`无法打开记录：${String(err)}`);
+          await refreshHistoryButton();
+        }
+      };
+
+      (row.querySelector(".history-main") as HTMLElement).onclick = () => void openRec();
+      (row.querySelector(".act-open") as HTMLButtonElement).onclick = () => void openRec();
+      (row.querySelector(".act-rename") as HTMLButtonElement).onclick = async () => {
+        const nextTitle = window.prompt("修改记录名称（仅修改记录列表，不改本地文件夹名）：", rec.title);
+        if (nextTitle && nextTitle.trim()) {
+          const updated = await invoke<HistoryRecord[]>("rename_history_record", {
+            id: rec.id,
+            title: nextTitle.trim(),
+          });
+          renderHistoryItems(updated);
+        }
+      };
+      (row.querySelector(".act-remove") as HTMLButtonElement).onclick = async () => {
+        const updated = await invoke<HistoryRecord[]>("remove_history_record", { id: rec.id });
+        renderHistoryItems(updated);
+      };
+
+      historyListEl.appendChild(row);
+    }
+  };
+
+  const refreshHistoryButton = async () => {
+    const records = await invoke<HistoryRecord[]>("list_history");
+    renderHistoryItems(records);
+  };
+
+  btnHistory.onclick = async () => {
+    await refreshHistoryButton();
+    if (cachedHistory.length > 0) {
+      modalHistory.classList.add("open");
+    }
+  };
+  $("btn-close-history").onclick = () => modalHistory.classList.remove("open");
+
+  await listen("hotkey-select", () => void triggerSelect());
+  await listen("session-finished", () => void refreshHistoryButton());
+  await listen("history-updated", () => void refreshHistoryButton());
+
+  hydrateFromConfig(cfg);
+  await refreshHistoryButton();
   await fitWindowHeight();
 }

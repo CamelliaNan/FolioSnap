@@ -47,6 +47,16 @@ pub struct CaptureConfig {
     pub scroll_min_shift_px: u32,
     pub scroll_match_threshold: f64,
     pub scroll_auto_sticky_detect: bool,
+
+    // Custom global shortcut for region selection (disabled by default to avoid conflicts)
+    #[serde(default)]
+    pub select_shortcut_enabled: bool,
+    #[serde(default = "default_select_shortcut")]
+    pub select_shortcut: String,
+}
+
+fn default_select_shortcut() -> String {
+    "Ctrl+Alt+A".to_string()
 }
 
 pub fn default_output_dir() -> PathBuf {
@@ -85,6 +95,9 @@ impl Default for CaptureConfig {
             scroll_min_shift_px: 12,
             scroll_match_threshold: 0.065,
             scroll_auto_sticky_detect: true,
+
+            select_shortcut_enabled: false,
+            select_shortcut: default_select_shortcut(),
         }
     }
 }

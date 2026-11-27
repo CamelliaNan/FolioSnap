@@ -3,6 +3,7 @@ pub mod config;
 pub mod detector;
 pub mod pdf_export;
 pub mod stitcher;
+pub mod storage;
 
 use crate::capture::{
     capture_all_monitor_snapshots, spawn_page_worker, spawn_scroll_worker, ActiveSession,
@@ -11,24 +12,42 @@ use crate::capture::{
 use crate::config::{default_output_dir, CaptureConfig, CaptureMode, CaptureRegion};
 use crate::pdf_export::{write_images_to_pdf, write_rgba_pages_to_pdf};
 use crate::stitcher::smart_split_image;
+use crate::storage::{
+    filter_accessible_history, load_state, save_state, scan_session_images, HistoryRecord,
+    PersistedState,
+};
 use chrono::Local;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::{atomic::Ordering, Mutex};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
     WebviewWindowBuilder,
 };
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
 
-#[derive(Default)]
 struct AppState {
-    config: Mutex<CaptureConfig>,
+    persisted: Mutex<PersistedState>,
+    active_select_shortcut: Mutex<Option<Shortcut>>,
     snapshots: Mutex<HashMap<u32, MonitorSnapshot>>,
     active_session: Mutex<Option<ActiveSession>>,
     last_region_aspect: Mutex<f64>,
     last_review: Mutex<Option<ReviewPayload>>,
+}
+
+impl AppState {
+    fn from_disk() -> Self {
+        Self {
+            persisted: Mutex::new(load_state()),
+            active_select_shortcut: Mutex::new(None),
+            snapshots: Mutex::new(HashMap::new()),
+            active_session: Mutex::new(None),
+            last_region_aspect: Mutex::new(1.4142),
+            last_review: Mutex::new(None),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -43,9 +62,209 @@ pub struct ReviewPayload {
     pub region_aspect_ratio: f64,
 }
 
+fn parse_shortcut_string(raw: &str) -> Result<Shortcut, String> {
+    let normalized = raw.trim();
+    if normalized.is_empty() {
+        return Err("快捷键不能为空".into());
+    }
+    Shortcut::from_str(normalized)
+        .map_err(|e| format!("无法识别快捷键 \"{normalized}\"：{e}"))
+}
+
+fn apply_select_shortcut_registration(
+    app: &AppHandle,
+    state: &AppState,
+    enabled: bool,
+    shortcut_str: &str,
+) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    let mut active_guard = state.active_select_shortcut.lock().unwrap();
+
+    // Unregister previous custom select shortcut if any
+    if let Some(prev) = active_guard.take() {
+        let _ = gs.unregister(prev);
+    }
+
+    if !enabled {
+        return Ok(());
+    }
+
+    let sc = parse_shortcut_string(shortcut_str)?;
+    gs.register(sc).map_err(|_| {
+        format!("快捷键 \"{shortcut_str}\" 已被其他程序占用，请换一个组合键")
+    })?;
+    *active_guard = Some(sc);
+    Ok(())
+}
+
 #[tauri::command]
-fn get_default_config() -> CaptureConfig {
-    CaptureConfig::default()
+fn get_default_config(state: State<'_, AppState>) -> CaptureConfig {
+    state.persisted.lock().unwrap().config.clone()
+}
+
+#[tauri::command]
+fn save_user_config(state: State<'_, AppState>, config: CaptureConfig) -> Result<(), String> {
+    let mut persisted = state.persisted.lock().unwrap();
+    // Preserve shortcut fields managed exclusively by update_select_shortcut
+    let enabled = persisted.config.select_shortcut_enabled;
+    let sc = persisted.config.select_shortcut.clone();
+    persisted.config = config;
+    persisted.config.select_shortcut_enabled = enabled;
+    persisted.config.select_shortcut = sc;
+    save_state(&persisted)
+}
+
+#[tauri::command]
+fn reset_config_cache(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CaptureConfig, String> {
+    let _ = apply_select_shortcut_registration(&app, &state, false, "");
+    let mut persisted = state.persisted.lock().unwrap();
+    persisted.config = CaptureConfig::default();
+    save_state(&persisted)?;
+    Ok(persisted.config.clone())
+}
+
+#[tauri::command]
+fn update_select_shortcut(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+    shortcut: String,
+) -> Result<CaptureConfig, String> {
+    apply_select_shortcut_registration(&app, &state, enabled, &shortcut)?;
+    let mut persisted = state.persisted.lock().unwrap();
+    persisted.config.select_shortcut_enabled = enabled;
+    if !shortcut.trim().is_empty() {
+        persisted.config.select_shortcut = shortcut.trim().to_string();
+    }
+    save_state(&persisted)?;
+    Ok(persisted.config.clone())
+}
+
+#[tauri::command]
+fn list_history(state: State<'_, AppState>) -> Vec<HistoryRecord> {
+    let persisted = state.persisted.lock().unwrap();
+    filter_accessible_history(&persisted.history)
+}
+
+#[tauri::command]
+fn rename_history_record(
+    state: State<'_, AppState>,
+    id: String,
+    title: String,
+) -> Result<Vec<HistoryRecord>, String> {
+    let clean = title.trim();
+    if clean.is_empty() {
+        return Err("记录名称不能为空".into());
+    }
+    let mut persisted = state.persisted.lock().unwrap();
+    if let Some(rec) = persisted.history.iter_mut().find(|r| r.id == id) {
+        rec.title = clean.to_string();
+    }
+    save_state(&persisted)?;
+    Ok(filter_accessible_history(&persisted.history))
+}
+
+#[tauri::command]
+fn remove_history_record(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<HistoryRecord>, String> {
+    // Only removes the index record from state.json; never touches local screenshot files!
+    let mut persisted = state.persisted.lock().unwrap();
+    persisted.history.retain(|r| r.id != id);
+    save_state(&persisted)?;
+    Ok(filter_accessible_history(&persisted.history))
+}
+
+#[tauri::command]
+fn clear_history_records(state: State<'_, AppState>) -> Result<(), String> {
+    // Only clears the index list; never touches local screenshot files!
+    let mut persisted = state.persisted.lock().unwrap();
+    persisted.history.clear();
+    save_state(&persisted)
+}
+
+fn spawn_review_window(app: &AppHandle, is_scroll: bool) -> Result<(), String> {
+    let (label, url, w, h) = if is_scroll {
+        ("scroll-review", "index.html?view=scroll-review", 1020.0, 740.0)
+    } else {
+        ("review", "index.html?view=review", 1100.0, 720.0)
+    };
+    if let Some(existing) = app.get_webview_window(label) {
+        let _ = existing.close();
+    }
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+        .title("素拓 · 复核与导出")
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .inner_size(w, h)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_history_review(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let rec = {
+        let persisted = state.persisted.lock().unwrap();
+        persisted
+            .history
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+            .ok_or_else(|| "未找到该历史记录".to_string())?
+    };
+
+    let dir = Path::new(&rec.session_dir);
+    if !dir.exists() {
+        return Err("该记录对应的本地文件夹已不存在".into());
+    }
+
+    let payload = if rec.is_scroll {
+        let stitched = rec
+            .stitched_path
+            .clone()
+            .ok_or_else(|| "长图路径缺失".to_string())?;
+        if !Path::new(&stitched).exists() {
+            return Err("该记录对应的本地长图文件已不存在".into());
+        }
+        ReviewPayload {
+            is_scroll: true,
+            session_dir: rec.session_dir,
+            prefix: rec.prefix,
+            image_paths: Vec::new(),
+            stitched_path: Some(stitched),
+            stitch_count: rec.stitch_count,
+            region_aspect_ratio: rec.region_aspect_ratio,
+        }
+    } else {
+        let imgs = scan_session_images(dir);
+        if imgs.is_empty() {
+            return Err("该目录中已没有可编辑的图片文件".into());
+        }
+        ReviewPayload {
+            is_scroll: false,
+            session_dir: rec.session_dir,
+            prefix: rec.prefix,
+            image_paths: imgs,
+            stitched_path: None,
+            stitch_count: 0,
+            region_aspect_ratio: rec.region_aspect_ratio,
+        }
+    };
+
+    let is_scroll = payload.is_scroll;
+    *state.last_review.lock().unwrap() = Some(payload);
+    spawn_review_window(&app, is_scroll)
 }
 
 #[tauri::command]
@@ -107,7 +326,15 @@ async fn start_region_selection(
     state: State<'_, AppState>,
     config: CaptureConfig,
 ) -> Result<(), String> {
-    *state.config.lock().unwrap() = config;
+    {
+        let mut persisted = state.persisted.lock().unwrap();
+        let enabled = persisted.config.select_shortcut_enabled;
+        let sc = persisted.config.select_shortcut.clone();
+        persisted.config = config;
+        persisted.config.select_shortcut_enabled = enabled;
+        persisted.config.select_shortcut = sc;
+        let _ = save_state(&persisted);
+    }
 
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.hide();
@@ -189,7 +416,7 @@ async fn confirm_region(
 ) -> Result<(), String> {
     close_all_selectors(&app);
 
-    let cfg = state.config.lock().unwrap().clone();
+    let cfg = state.persisted.lock().unwrap().config.clone();
     let ts = Local::now().format("%Y%m%d_%H%M%S").to_string();
     let folder_prefix = match cfg.capture_mode {
         CaptureMode::Page => "PPT",
@@ -197,7 +424,6 @@ async fn confirm_region(
     };
     let session_dir = PathBuf::from(&cfg.output_dir).join(format!("{folder_prefix}_{ts}"));
 
-    // 1. Click-through dashed border strictly OUTSIDE the capture region
     let pad = 4.0;
     let border_win = WebviewWindowBuilder::new(
         &app,
@@ -217,7 +443,6 @@ async fn confirm_region(
     .map_err(|e| e.to_string())?;
     let _ = border_win.set_ignore_cursor_events(true);
 
-    // 2. Draggable mini control bar
     let mode_q = match cfg.capture_mode {
         CaptureMode::Page => "page",
         CaptureMode::Scroll => "scroll",
@@ -239,11 +464,9 @@ async fn confirm_region(
         .build()
         .map_err(|e| e.to_string())?;
 
-    // Record selected region's height/width aspect ratio for default scroll pagination
     let aspect = (region.height.max(1) as f64) / (region.width.max(1) as f64);
     *state.last_region_aspect.lock().unwrap() = aspect;
 
-    // 3. Start background Rust worker
     let session = match cfg.capture_mode {
         CaptureMode::Page => spawn_page_worker(app.clone(), region, session_dir, cfg),
         CaptureMode::Scroll => spawn_scroll_worker(app.clone(), region, session_dir, cfg),
@@ -272,7 +495,10 @@ fn request_manual_snap(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-async fn finish_monitoring(app: AppHandle, state: State<'_, AppState>) -> Result<Option<ReviewPayload>, String> {
+async fn finish_monitoring(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<ReviewPayload>, String> {
     if let Some(win) = app.get_webview_window("border") {
         let _ = win.close();
     }
@@ -325,6 +551,33 @@ async fn finish_monitoring(app: AppHandle, state: State<'_, AppState>) -> Result
         !payload.image_paths.is_empty()
     };
 
+    if has_content {
+        let now = Local::now();
+        let rec = HistoryRecord {
+            id: now.format("%Y%m%d%H%M%S%3f").to_string(),
+            title: if payload.is_scroll {
+                format!("滚动长图 · {}", now.format("%m-%d %H:%M"))
+            } else {
+                format!("PPT 课件 · {}", now.format("%m-%d %H:%M"))
+            },
+            created_at: now.format("%Y-%m-%d %H:%M").to_string(),
+            is_scroll: payload.is_scroll,
+            session_dir: payload.session_dir.clone(),
+            prefix: payload.prefix.clone(),
+            stitched_path: payload.stitched_path.clone(),
+            stitch_count: payload.stitch_count,
+            region_aspect_ratio: payload.region_aspect_ratio,
+            item_count: if payload.is_scroll {
+                payload.stitch_count as usize
+            } else {
+                payload.image_paths.len()
+            },
+        };
+        let mut persisted = state.persisted.lock().unwrap();
+        persisted.history.insert(0, rec);
+        let _ = save_state(&persisted);
+    }
+
     *state.last_review.lock().unwrap() = Some(payload.clone());
 
     if let Some(main_win) = app.get_webview_window("main") {
@@ -334,22 +587,7 @@ async fn finish_monitoring(app: AppHandle, state: State<'_, AppState>) -> Result
     }
 
     if has_content {
-        let (label, url, w, h) = if payload.is_scroll {
-            ("scroll-review", "index.html?view=scroll-review", 1020.0, 740.0)
-        } else {
-            ("review", "index.html?view=review", 1100.0, 720.0)
-        };
-        if let Some(existing) = app.get_webview_window(label) {
-            let _ = existing.close();
-        }
-        let _ = WebviewWindowBuilder::new(&app, label, WebviewUrl::App(url.into()))
-            .title("素拓 · 复核与导出")
-            .decorations(false)
-            .transparent(true)
-            .shadow(false)
-            .inner_size(w, h)
-            .center()
-            .build();
+        let _ = spawn_review_window(&app, payload.is_scroll);
     }
 
     Ok(Some(payload))
@@ -357,6 +595,7 @@ async fn finish_monitoring(app: AppHandle, state: State<'_, AppState>) -> Result
 
 #[tauri::command]
 fn finalize_slides(
+    app: AppHandle,
     session_dir: String,
     kept_paths: Vec<String>,
     deleted_paths: Vec<String>,
@@ -366,34 +605,39 @@ fn finalize_slides(
     for p in &deleted_paths {
         let _ = std::fs::remove_file(p);
     }
-    if !renumber || kept_paths.is_empty() {
-        return Ok(kept_paths);
-    }
-
-    let dir = PathBuf::from(&session_dir);
-    let mut temps = Vec::new();
-    for (idx, src) in kept_paths.iter().enumerate() {
-        let src_p = PathBuf::from(src);
-        if !src_p.exists() {
-            continue;
+    let result = if !renumber || kept_paths.is_empty() {
+        kept_paths
+    } else {
+        let dir = PathBuf::from(&session_dir);
+        let mut temps = Vec::new();
+        for (idx, src) in kept_paths.iter().enumerate() {
+            let src_p = PathBuf::from(src);
+            if !src_p.exists() {
+                continue;
+            }
+            let ext = src_p
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("png")
+                .to_lowercase();
+            let tmp = dir.join(format!(".__tmp_renum_{:04}.{}", idx + 1, ext));
+            std::fs::rename(&src_p, &tmp).map_err(|e| e.to_string())?;
+            temps.push((tmp, ext));
         }
-        let ext = src_p
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("png")
-            .to_lowercase();
-        let tmp = dir.join(format!(".__tmp_renum_{:04}.{}", idx + 1, ext));
-        std::fs::rename(&src_p, &tmp).map_err(|e| e.to_string())?;
-        temps.push((tmp, ext));
-    }
 
-    let mut finals = Vec::new();
-    for (idx, (tmp, ext)) in temps.into_iter().enumerate() {
-        let dst = dir.join(format!("{}{:03}.{}", prefix, idx + 1, ext));
-        std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
-        finals.push(dst.to_string_lossy().to_string());
+        let mut finals = Vec::new();
+        for (idx, (tmp, ext)) in temps.into_iter().enumerate() {
+            let dst = dir.join(format!("{}{:03}.{}", prefix, idx + 1, ext));
+            std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
+            finals.push(dst.to_string_lossy().to_string());
+        }
+        finals
+    };
+
+    if let Some(m) = app.get_webview_window("main") {
+        let _ = m.emit("history-updated", ());
     }
-    Ok(finals)
+    Ok(result)
 }
 
 #[tauri::command]
@@ -426,7 +670,7 @@ fn export_stitched_smart_pdf(
 
 pub fn run() {
     tauri::Builder::default()
-        .manage(AppState::default())
+        .manage(AppState::from_disk())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(
@@ -436,19 +680,24 @@ pub fn run() {
                         return;
                     }
                     let state = app.state::<AppState>();
-                    if shortcut.matches(Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyA)
-                        || shortcut.matches(Modifiers::CONTROL | Modifiers::ALT, Code::KeyA)
-                    {
+                    let is_custom_select = state
+                        .active_select_shortcut
+                        .lock()
+                        .unwrap()
+                        .map(|s| s == *shortcut)
+                        .unwrap_or(false);
+
+                    if is_custom_select {
                         if let Some(m) = app.get_webview_window("main") {
                             let _ = m.emit("hotkey-select", ());
                         }
-                    } else if shortcut.matches(Modifiers::empty(), Code::F7) {
+                    } else if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F7) {
                         if let Some(sess) = state.active_session.lock().unwrap().as_ref() {
                             sess.manual_snap_flag.store(true, Ordering::Relaxed);
                         }
-                    } else if shortcut.matches(Modifiers::empty(), Code::F8) {
+                    } else if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F8) {
                         let _ = app.emit("hotkey-pause", ());
-                    } else if shortcut.matches(Modifiers::empty(), Code::F9) {
+                    } else if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F9) {
                         let _ = app.emit("hotkey-finish", ());
                     }
                 })
@@ -456,21 +705,34 @@ pub fn run() {
         )
         .setup(|app| {
             let gs = app.global_shortcut();
-            let _ = gs.register(Shortcut::new(
-                Some(Modifiers::CONTROL | Modifiers::SHIFT),
-                Code::KeyA,
-            ));
-            let _ = gs.register(Shortcut::new(
-                Some(Modifiers::CONTROL | Modifiers::ALT),
-                Code::KeyA,
-            ));
             let _ = gs.register(Shortcut::new(None, Code::F7));
             let _ = gs.register(Shortcut::new(None, Code::F8));
             let _ = gs.register(Shortcut::new(None, Code::F9));
+
+            // Only register custom select shortcut if user explicitly enabled it in Settings
+            let state = app.state::<AppState>();
+            let (enabled, sc_str) = {
+                let p = state.persisted.lock().unwrap();
+                (
+                    p.config.select_shortcut_enabled,
+                    p.config.select_shortcut.clone(),
+                )
+            };
+            if enabled {
+                let _ = apply_select_shortcut_registration(app.handle(), &state, true, &sc_str);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_default_config,
+            save_user_config,
+            reset_config_cache,
+            update_select_shortcut,
+            list_history,
+            rename_history_record,
+            remove_history_record,
+            clear_history_records,
+            open_history_review,
             get_default_output_dir,
             get_monitor_snapshot,
             get_review_payload,

@@ -29,6 +29,22 @@ export interface CaptureConfig {
   scrollMinShiftPx: number;
   scrollMatchThreshold: number;
   scrollAutoStickyDetect: boolean;
+
+  selectShortcutEnabled: boolean;
+  selectShortcut: string;
+}
+
+export interface HistoryRecord {
+  id: string;
+  title: string;
+  createdAt: string;
+  isScroll: boolean;
+  sessionDir: string;
+  prefix: string;
+  stitchedPath: string | null;
+  stitchCount: number;
+  regionAspectRatio: number;
+  itemCount: number;
 }
 
 export interface MonitorSnapshot {
