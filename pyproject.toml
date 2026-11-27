@@ -1,7 +1,8 @@
 [project]
 name = "ppt-watch-capture"
-version = "0.1.0"
-description = "Windows local PPT courseware watch & auto-capture screenshot tool"
+version = "1.0.0"
+description = "FolioSnap (素拓) - Windows local watch & scroll screenshot tool"
+license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = [
     "PySide6>=6.7.0",

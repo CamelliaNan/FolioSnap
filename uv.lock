@@ -304,7 +304,7 @@ wheels = [
 
 [[package]]
 name = "ppt-watch-capture"
-version = "0.1.0"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "mss" },
