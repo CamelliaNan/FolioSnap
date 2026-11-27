@@ -64,6 +64,10 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
           <div class="paper-card">
             <div class="section-title">保存设置</div>
             <div class="form-row">
+              <span class="form-label">文档名称</span>
+              <input type="text" id="input-doc-name" />
+            </div>
+            <div class="form-row">
               <span class="form-label">保存路径</span>
               <input type="text" id="input-dir" />
               <button class="btn" id="btn-browse">选择目录</button>
@@ -190,6 +194,7 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
   const win = getCurrentWindow();
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
+  const inputDocName = $<HTMLInputElement>("input-doc-name");
   const inputDir = $<HTMLInputElement>("input-dir");
   const selectFmt = $<HTMLSelectElement>("select-fmt");
   const inputPrefix = $<HTMLInputElement>("input-prefix");
@@ -220,8 +225,16 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     await win.setSize(new LogicalSize(560, exactH));
   };
 
+  const formatDefaultDocPlaceholder = (mode: "page" | "scroll") => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
+    return `${mode === "scroll" ? "滚动" : "翻页"}_${stamp}`;
+  };
+
   const applyModeUI = (mode: "page" | "scroll") => {
     currentMode = mode;
+    inputDocName.placeholder = formatDefaultDocPlaceholder(mode);
     if (mode === "page") {
       $("mode-page").classList.add("active");
       $("mode-scroll").classList.remove("active");
@@ -258,6 +271,7 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
 
   const hydrateFromConfig = (c: CaptureConfig) => {
     cfg = c;
+    inputDocName.value = c.sessionName || "";
     inputDir.value = c.outputDir;
     selectFmt.value = c.imageFormat;
     inputPrefix.value = c.filenamePrefix;
@@ -281,6 +295,7 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     captureMode: currentMode,
     scrollSubmode: currentSubmode,
     outputDir: inputDir.value.trim() || cfg.outputDir,
+    sessionName: inputDocName.value.trim(),
     imageFormat: selectFmt.value === "JPEG" ? "JPEG" : "PNG",
     filenamePrefix: inputPrefix.value.trim() || "slide_",
     stabilityMs: Math.max(0, Number(inputStability.value) || 400),
@@ -302,6 +317,7 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
 
   // Auto-save whenever any form parameter changes
   for (const el of [
+    inputDocName,
     inputDir,
     selectFmt,
     inputPrefix,

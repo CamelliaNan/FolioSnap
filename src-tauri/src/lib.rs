@@ -408,6 +408,18 @@ fn cancel_selection(app: AppHandle) {
     }
 }
 
+fn sanitize_doc_name(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .map(|c| match c {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect::<String>()
+        .trim_matches(|c| c == '.' || c == ' ')
+        .to_string()
+}
+
 #[tauri::command]
 async fn confirm_region(
     app: AppHandle,
@@ -418,11 +430,20 @@ async fn confirm_region(
 
     let cfg = state.persisted.lock().unwrap().config.clone();
     let ts = Local::now().format("%Y%m%d_%H%M%S").to_string();
-    let folder_prefix = match cfg.capture_mode {
-        CaptureMode::Page => "PPT",
-        CaptureMode::Scroll => "Scroll",
+    let mode_cn = match cfg.capture_mode {
+        CaptureMode::Page => "翻页",
+        CaptureMode::Scroll => "滚动",
     };
-    let session_dir = PathBuf::from(&cfg.output_dir).join(format!("{folder_prefix}_{ts}"));
+    let custom_name = sanitize_doc_name(&cfg.session_name);
+    let base_name = if custom_name.is_empty() {
+        format!("{mode_cn}_{ts}")
+    } else {
+        custom_name
+    };
+    let mut session_dir = PathBuf::from(&cfg.output_dir).join(&base_name);
+    if session_dir.exists() {
+        session_dir = PathBuf::from(&cfg.output_dir).join(format!("{base_name}_{ts}"));
+    }
 
     let pad = 4.0;
     let border_win = WebviewWindowBuilder::new(
@@ -553,13 +574,20 @@ async fn finish_monitoring(
 
     if has_content {
         let now = Local::now();
+        let folder_title = Path::new(&payload.session_dir)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                if payload.is_scroll {
+                    format!("滚动_{}", now.format("%Y%m%d_%H%M%S"))
+                } else {
+                    format!("翻页_{}", now.format("%Y%m%d_%H%M%S"))
+                }
+            });
         let rec = HistoryRecord {
             id: now.format("%Y%m%d%H%M%S%3f").to_string(),
-            title: if payload.is_scroll {
-                format!("滚动长图 · {}", now.format("%m-%d %H:%M"))
-            } else {
-                format!("PPT 课件 · {}", now.format("%m-%d %H:%M"))
-            },
+            title: folder_title,
             created_at: now.format("%Y-%m-%d %H:%M").to_string(),
             is_scroll: payload.is_scroll,
             session_dir: payload.session_dir.clone(),

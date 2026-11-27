@@ -267,6 +267,10 @@ select:focus {
   border-color: var(--accent-blue);
 }
 
+input::placeholder {
+  color: #a6a096;
+}
+
 .unit-tag {
   font-size: 12px;
   color: var(--ink-secondary);

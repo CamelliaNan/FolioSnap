@@ -5,6 +5,7 @@ export interface CaptureConfig {
   captureMode: CaptureMode;
   scrollSubmode: ScrollSubmode;
   outputDir: string;
+  sessionName: string;
   imageFormat: "PNG" | "JPEG";
   jpegQuality: number;
   filenamePrefix: string;

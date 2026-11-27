@@ -21,6 +21,8 @@ pub struct CaptureConfig {
     pub capture_mode: CaptureMode,
     pub scroll_submode: ScrollSubmode,
     pub output_dir: String,
+    #[serde(default)]
+    pub session_name: String,
     pub image_format: String, // "PNG" or "JPEG"
     pub jpeg_quality: u8,
     pub filename_prefix: String,
@@ -71,6 +73,7 @@ impl Default for CaptureConfig {
             capture_mode: CaptureMode::Page,
             scroll_submode: ScrollSubmode::Manual,
             output_dir: default_output_dir().to_string_lossy().to_string(),
+            session_name: String::new(),
             image_format: "PNG".to_string(),
             jpeg_quality: 92,
             filename_prefix: "slide_".to_string(),

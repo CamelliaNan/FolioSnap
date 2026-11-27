@@ -261,8 +261,9 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
 
   document.getElementById("btn-pdf")!.onclick = async () => {
     if (kept.length === 0) return;
+    const baseName = payload.sessionDir.split(/[\\/]/).pop() || "slides";
     const out = await save({
-      defaultPath: `${payload.sessionDir}/slides.pdf`,
+      defaultPath: `${payload.sessionDir}/${baseName}.pdf`,
       filters: [{ name: "PDF", extensions: ["pdf"] }],
     });
     if (!out) return;
@@ -365,8 +366,9 @@ export async function renderScrollReviewView(root: HTMLElement): Promise<void> {
 
   const ratioSelect = document.getElementById("pdf-ratio-select") as HTMLSelectElement;
   document.getElementById("btn-smart-pdf")!.onclick = async () => {
+    const baseName = payload.sessionDir.split(/[\\/]/).pop() || "scroll_smart";
     const out = await save({
-      defaultPath: `${payload.sessionDir}/scroll_smart.pdf`,
+      defaultPath: `${payload.sessionDir}/${baseName}.pdf`,
       filters: [{ name: "PDF", extensions: ["pdf"] }],
     });
     if (!out) return;
