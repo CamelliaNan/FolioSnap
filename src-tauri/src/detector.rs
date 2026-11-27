@@ -191,7 +191,7 @@ impl FrameMonitorStateMachine {
         let stability_s = (self.config.stability_ms as f64) / 1000.0;
         match (&self.candidate_gray, self.candidate_since_s) {
             (None, _) | (_, None) => {
-                self.candidate_gray = Some(gray);
+                self.candidate_gray = Some(gray.clone());
                 self.candidate_since_s = Some(timestamp_s);
                 if stability_s > 0.0 {
                     return CaptureDecision {
@@ -205,7 +205,7 @@ impl FrameMonitorStateMachine {
             (Some(cand), Some(_)) => {
                 let step_diff = compute_change_ratio(&gray, cand, self.config.change_pixel_diff);
                 if step_diff > self.config.stability_max_diff {
-                    self.candidate_gray = Some(gray);
+                    self.candidate_gray = Some(gray.clone());
                     self.candidate_since_s = Some(timestamp_s);
                     return CaptureDecision {
                         should_save: false,

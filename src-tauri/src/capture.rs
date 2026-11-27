@@ -99,13 +99,13 @@ pub fn capture_all_monitor_snapshots() -> Result<Vec<MonitorSnapshot>, String> {
         let img = mon.capture_image().map_err(|e| format!("截屏失败: {e}"))?;
         let data_url = encode_rgba_data_url(&img, None, Some(92))?;
         snapshots.push(MonitorSnapshot {
-            monitor_id: mon.id(),
-            name: mon.name().to_string(),
-            x: mon.x(),
-            y: mon.y(),
+            monitor_id: mon.id().map_err(|e| e.to_string())?,
+            name: mon.name().unwrap_or_else(|_| "Display".to_string()),
+            x: mon.x().map_err(|e| e.to_string())?,
+            y: mon.y().map_err(|e| e.to_string())?,
             width: img.width(),
             height: img.height(),
-            scale_factor: mon.scale_factor(),
+            scale_factor: mon.scale_factor().unwrap_or(1.0),
             data_url,
         });
     }
@@ -116,7 +116,7 @@ fn grab_region_from_monitor(region: &CaptureRegion) -> Result<RgbaImage, String>
     let monitors = Monitor::all().map_err(|e| e.to_string())?;
     let mon = monitors
         .into_iter()
-        .find(|m| m.id() == region.monitor_id)
+        .find(|m| m.id().ok() == Some(region.monitor_id))
         .ok_or_else(|| "找不到目标显示器".to_string())?;
     let full = mon.capture_image().map_err(|e| e.to_string())?;
     let x = region.rel_x.min(full.width().saturating_sub(1));
