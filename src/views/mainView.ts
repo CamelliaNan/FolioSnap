@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { LogicalSize, getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
-import { openPath } from "@tauri-apps/plugin-opener";
 import type { CaptureConfig, ReviewPayload } from "../types";
 
 export async function renderMainView(root: HTMLElement): Promise<void> {
@@ -227,9 +226,22 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
   };
 
   $("btn-start").onclick = triggerSelect;
-  $("btn-last-dir").onclick = () => {
-    if (lastSessionDir) void openPath(lastSessionDir);
+  $("btn-last-dir").onclick = async () => {
+    if (!lastSessionDir) return;
+    try {
+      await invoke("open_folder", { path: lastSessionDir });
+    } catch (err) {
+      alert(`打开目录失败：${String(err)}`);
+    }
   };
+
+  // Local keyboard fallback when main window has focus (in case another app owns global Ctrl+Shift+A)
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey && e.shiftKey && e.code === "KeyA") || (e.ctrlKey && e.altKey && e.code === "KeyA")) {
+      e.preventDefault();
+      void triggerSelect();
+    }
+  });
 
   await listen("hotkey-select", () => void triggerSelect());
   await listen<ReviewPayload>("session-finished", (ev) => {

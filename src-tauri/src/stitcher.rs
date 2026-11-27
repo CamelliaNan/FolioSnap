@@ -387,12 +387,50 @@ impl ScrollStitcher {
     }
 }
 
-/// Split a tall stitched image into clean pages by cutting along minimum-ink whitespace seams.
+/// Estimate dominant background RGBA color from the bottom edge of a slice.
+fn estimate_bg_rgba(slice: &RgbaImage) -> image::Rgba<u8> {
+    let (w, h) = slice.dimensions();
+    if w == 0 || h == 0 {
+        return image::Rgba([255, 255, 255, 255]);
+    }
+    let y = h.saturating_sub(1);
+    let mut rs = Vec::new();
+    let mut gs = Vec::new();
+    let mut bs = Vec::new();
+    for x in (0..w).step_by(4) {
+        let p = slice.get_pixel(x, y);
+        rs.push(p[0]);
+        gs.push(p[1]);
+        bs.push(p[2]);
+    }
+    rs.sort_unstable();
+    gs.sort_unstable();
+    bs.sort_unstable();
+    let mid = rs.len() / 2;
+    image::Rgba([rs[mid], gs[mid], bs[mid], 255])
+}
+
+/// Pad a slice (height <= page_h) onto a uniform (w, page_h) page canvas using its background color.
+fn pad_to_uniform_page(slice: &RgbaImage, page_h: u32) -> RgbaImage {
+    let (w, sh) = slice.dimensions();
+    if sh == page_h {
+        return slice.clone();
+    }
+    let bg = estimate_bg_rgba(slice);
+    let mut page = RgbaImage::from_pixel(w, page_h, bg);
+    let copy_h = sh.min(page_h);
+    let cropped = imageops::crop_imm(slice, 0, 0, w, copy_h).to_image();
+    imageops::replace(&mut page, &cropped, 0, 0);
+    page
+}
+
+/// Split a tall stitched image into uniform-sized pages (w x page_h) by cutting
+/// along minimum-ink whitespace seams at or above each page boundary so text is never sliced.
 pub fn smart_split_image(img: &RgbaImage, page_aspect_ratio: f64) -> Vec<RgbaImage> {
     let (w, h) = img.dimensions();
     let target_h = ((w as f64) * page_aspect_ratio).round().max(120.0) as u32;
-    if h <= ((target_h as f64) * 1.08) as u32 {
-        return vec![img.clone()];
+    if h <= target_h {
+        return vec![pad_to_uniform_page(img, target_h)];
     }
 
     let gray = image::DynamicImage::ImageRgba8(img.clone()).into_luma8();
@@ -401,19 +439,21 @@ pub fn smart_split_image(img: &RgbaImage, page_aspect_ratio: f64) -> Vec<RgbaIma
 
     while y < h {
         let remaining = h - y;
-        if remaining <= ((target_h as f64) * 1.08) as u32 {
-            pages.push(imageops::crop_imm(img, 0, y, w, remaining).to_image());
+        if remaining <= target_h {
+            let slice = imageops::crop_imm(img, 0, y, w, remaining).to_image();
+            pages.push(pad_to_uniform_page(&slice, target_h));
             break;
         }
 
-        let ideal = y + target_h;
-        let win_start = (y + (target_h / 2)).max(ideal.saturating_sub((target_h as f64 * 0.18) as u32));
-        let win_end = (h.saturating_sub(40)).min(ideal + (target_h as f64 * 0.08) as u32);
+        // Search strictly at or above y + target_h so every slice fits inside uniform page_h
+        let max_cut = (y + target_h).min(h);
+        let search_span = ((target_h as f64) * 0.22) as u32;
+        let win_start = (y + (target_h / 2)).max(max_cut.saturating_sub(search_span));
+        let win_end = max_cut;
 
         let cut_y = if win_end <= win_start {
-            ideal.min(h)
+            max_cut
         } else {
-            // Estimate background luminance from sampled pixels in window
             let mut sample = Vec::new();
             for ry in (win_start..win_end).step_by(2) {
                 for rx in (0..w).step_by(8) {
@@ -427,9 +467,9 @@ pub fn smart_split_image(img: &RgbaImage, page_aspect_ratio: f64) -> Vec<RgbaIma
                 sample[(sample.len() * 85) / 100] as f64
             };
 
-            let mut best_y = ideal.min(h);
+            let mut best_y = max_cut;
             let mut best_score = f64::MAX;
-            for ry in win_start..win_end {
+            for ry in win_start..=win_end.saturating_sub(1) {
                 let mut sum = 0.0f64;
                 let mut ink = 0.0f64;
                 for rx in 0..w {
@@ -445,17 +485,19 @@ pub fn smart_split_image(img: &RgbaImage, page_aspect_ratio: f64) -> Vec<RgbaIma
                 }
                 let std_dev = (var / (w as f64)).sqrt();
                 let avg_ink = ink / (w as f64);
-                let dist_pen = ((ry as i64 - ideal as i64).abs() as f64) / (target_h as f64);
-                let score = std_dev + 0.5 * avg_ink + 2.0 * dist_pen;
+                // Slight preference for cutting closer to max_cut when multiple blank lines tie
+                let dist_pen = ((max_cut - ry) as f64) / (target_h as f64);
+                let score = std_dev + 0.5 * avg_ink + 1.5 * dist_pen;
                 if score < best_score {
                     best_score = score;
                     best_y = ry;
                 }
             }
-            best_y
+            best_y.max(y + 1)
         };
 
-        pages.push(imageops::crop_imm(img, 0, y, w, cut_y - y).to_image());
+        let slice = imageops::crop_imm(img, 0, y, w, cut_y - y).to_image();
+        pages.push(pad_to_uniform_page(&slice, target_h));
         y = cut_y;
     }
 
@@ -517,5 +559,9 @@ mod tests {
 
         let pages = smart_split_image(&full, 1.0);
         assert!(pages.len() >= 2);
+        // Every page must have identical uniform dimensions (w x w)
+        for p in &pages {
+            assert_eq!(p.dimensions(), (w, w));
+        }
     }
 }

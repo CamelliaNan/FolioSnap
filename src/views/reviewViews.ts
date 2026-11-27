@@ -1,8 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save } from "@tauri-apps/plugin-dialog";
-import { openPath } from "@tauri-apps/plugin-opener";
 import type { ReviewPayload } from "../types";
+
+async function openLocalFolder(path: string): Promise<void> {
+  try {
+    await invoke("open_folder", { path });
+  } catch (err) {
+    alert(`打开文件夹失败：${String(err)}`);
+  }
+}
 
 export async function renderReviewView(root: HTMLElement): Promise<void> {
   const payload = await invoke<ReviewPayload | null>("get_review_payload");
@@ -11,6 +18,8 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
   let kept = [...payload.imagePaths];
   const deletedStack: Array<{ idx: number; path: string }> = [];
   let selectedIdx = 0;
+  let previewToken = 0;
+  let gridRenderToken = 0;
 
   root.innerHTML = `
     <div class="window-frame">
@@ -67,6 +76,7 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
   const cbRenum = document.getElementById("cb-renum") as HTMLInputElement;
 
   const thumbCache = new Map<string, string>();
+  let itemNodes: HTMLDivElement[] = [];
 
   const loadThumb = async (path: string, maxWidth: number): Promise<string> => {
     const key = `${path}:${maxWidth}`;
@@ -77,19 +87,42 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
   };
 
   const renderPreview = async () => {
+    const myToken = ++previewToken;
     if (kept.length === 0) {
       preview.textContent = "当前没有保留的截图";
       return;
     }
     selectedIdx = Math.max(0, Math.min(kept.length - 1, selectedIdx));
-    const url = await loadThumb(kept[selectedIdx], 960);
-    preview.innerHTML = `<img src="${url}" />`;
+    const targetPath = kept[selectedIdx];
+    try {
+      const url = await loadThumb(targetPath, 960);
+      if (myToken !== previewToken) return;
+      preview.innerHTML = `<img src="${url}" />`;
+    } catch {
+      if (myToken === previewToken) {
+        preview.textContent = "预览加载失败";
+      }
+    }
   };
 
-  const renderGrid = async () => {
+  const selectIndex = (idx: number) => {
+    if (idx < 0 || idx >= kept.length) return;
+    if (itemNodes[selectedIdx]) {
+      itemNodes[selectedIdx].classList.remove("selected");
+    }
+    selectedIdx = idx;
+    if (itemNodes[selectedIdx]) {
+      itemNodes[selectedIdx].classList.add("selected");
+    }
+    void renderPreview();
+  };
+
+  const rebuildGrid = () => {
+    const myGridToken = ++gridRenderToken;
     summary.textContent = `共保留 ${kept.length} 张截图（待清理废片 ${deletedStack.length} 张）`;
     btnUndo.disabled = deletedStack.length === 0;
     grid.innerHTML = "";
+    itemNodes = [];
 
     for (let i = 0; i < kept.length; i++) {
       const p = kept[i];
@@ -97,17 +130,33 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
       const item = document.createElement("div");
       item.className = `slide-item${i === selectedIdx ? " selected" : ""}`;
       item.innerHTML = `<img alt="${name}" /><span class="slide-caption">#${String(i + 1).padStart(3, "0")} ${name}</span>`;
-      item.onclick = () => {
-        selectedIdx = i;
-        void renderGrid();
-      };
+      item.addEventListener("click", () => selectIndex(i));
       grid.appendChild(item);
-      void loadThumb(p, 260).then((u) => {
-        const img = item.querySelector("img");
-        if (img) img.src = u;
-      });
+      itemNodes.push(item);
     }
-    await renderPreview();
+
+    void renderPreview();
+
+    // Load thumbnails cleanly in small batches to avoid saturating IPC
+    void (async () => {
+      const batchSize = 4;
+      for (let start = 0; start < kept.length; start += batchSize) {
+        if (myGridToken !== gridRenderToken) return;
+        const slice = kept.slice(start, start + batchSize);
+        await Promise.all(
+          slice.map(async (p, offset) => {
+            try {
+              const u = await loadThumb(p, 260);
+              if (myGridToken !== gridRenderToken) return;
+              const img = itemNodes[start + offset]?.querySelector("img");
+              if (img) img.src = u;
+            } catch {
+              // ignore individual thumb error
+            }
+          }),
+        );
+      }
+    })();
   };
 
   const deleteCurrent = () => {
@@ -115,7 +164,7 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
     const [removed] = kept.splice(selectedIdx, 1);
     deletedStack.push({ idx: selectedIdx, path: removed });
     selectedIdx = Math.min(selectedIdx, Math.max(0, kept.length - 1));
-    void renderGrid();
+    rebuildGrid();
   };
 
   document.getElementById("btn-del")!.onclick = deleteCurrent;
@@ -124,10 +173,10 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
     if (!last) return;
     kept.splice(Math.min(last.idx, kept.length), 0, last.path);
     selectedIdx = Math.min(last.idx, kept.length - 1);
-    void renderGrid();
+    rebuildGrid();
   };
 
-  document.getElementById("btn-folder")!.onclick = () => void openPath(payload.sessionDir);
+  document.getElementById("btn-folder")!.onclick = () => void openLocalFolder(payload.sessionDir);
 
   document.getElementById("btn-pdf")!.onclick = async () => {
     if (kept.length === 0) return;
@@ -136,8 +185,12 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
       filters: [{ name: "PDF", extensions: ["pdf"] }],
     });
     if (!out) return;
-    await invoke<number>("export_slides_pdf", { imagePaths: kept, outputPdf: out });
-    alert(`已成功导出 ${kept.length} 页 PDF！`);
+    try {
+      await invoke<number>("export_slides_pdf", { imagePaths: kept, outputPdf: out });
+      alert(`已成功导出 ${kept.length} 页 PDF！`);
+    } catch (err) {
+      alert(`导出 PDF 失败：${String(err)}`);
+    }
   };
 
   document.getElementById("btn-confirm")!.onclick = async () => {
@@ -153,9 +206,11 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Delete") deleteCurrent();
+    else if (e.key === "ArrowRight" || e.key === "ArrowDown") selectIndex(selectedIdx + 1);
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") selectIndex(selectedIdx - 1);
   });
 
-  await renderGrid();
+  rebuildGrid();
 }
 
 export async function renderScrollReviewView(root: HTMLElement): Promise<void> {
@@ -164,6 +219,8 @@ export async function renderScrollReviewView(root: HTMLElement): Promise<void> {
 
   const stitchedPath = payload.stitchedPath;
   const imgUrl = await invoke<string>("load_image_data_url", { path: stitchedPath, maxWidth: 1400 });
+  const regionRatio = payload.regionAspectRatio > 0.05 ? payload.regionAspectRatio : 1.4142;
+  const regionRatioLabel = `默认：按框选比例 (1:${regionRatio.toFixed(2)})`;
 
   root.innerHTML = `
     <div class="window-frame">
@@ -191,7 +248,15 @@ export async function renderScrollReviewView(root: HTMLElement): Promise<void> {
           </div>
 
           <div class="paper-card action-bar">
-            <span style="font-size:12px;color:var(--ink-secondary);">已保存完整长图；智能分页 PDF 会自动沿空白行切分，避免截断文字</span>
+            <span style="font-size:12px;color:var(--ink-secondary);white-space:nowrap;">分页比例</span>
+            <select id="pdf-ratio-select" style="max-width:235px;">
+              <option value="${regionRatio.toFixed(4)}">${regionRatioLabel}</option>
+              <option value="1.4142">A4 纵向（210×297 · 1:1.41）</option>
+              <option value="0.7071">A4 横向（297×210 · 1.41:1）</option>
+              <option value="1.2941">Letter 纵向（8.5×11" · 1:1.29）</option>
+              <option value="1.4205">B5 纵向（176×250 · 1:1.42）</option>
+              <option value="0.5625">16:9 宽屏课件（16:9）</option>
+            </select>
             <div class="spacer"></div>
             <button class="btn" id="btn-folder">打开文件夹</button>
             <button class="btn btn-ink" id="btn-smart-pdf">智能分页导出 PDF</button>
@@ -205,19 +270,26 @@ export async function renderScrollReviewView(root: HTMLElement): Promise<void> {
   const win = getCurrentWindow();
   document.getElementById("btn-max")!.onclick = () => void win.toggleMaximize();
   document.getElementById("btn-close")!.onclick = () => void win.close();
-  document.getElementById("btn-folder")!.onclick = () => void openPath(payload.sessionDir);
+  document.getElementById("btn-folder")!.onclick = () => void openLocalFolder(payload.sessionDir);
   document.getElementById("btn-confirm")!.onclick = () => void win.close();
 
+  const ratioSelect = document.getElementById("pdf-ratio-select") as HTMLSelectElement;
   document.getElementById("btn-smart-pdf")!.onclick = async () => {
     const out = await save({
       defaultPath: `${payload.sessionDir}/scroll_smart.pdf`,
       filters: [{ name: "PDF", extensions: ["pdf"] }],
     });
     if (!out) return;
-    const pages = await invoke<number>("export_stitched_smart_pdf", {
-      stitchedPath,
-      outputPdf: out,
-    });
-    alert(`已自动按空白行智能切分为 ${pages} 页 PDF！`);
+    const selectedRatio = Number(ratioSelect.value) || regionRatio;
+    try {
+      const pages = await invoke<number>("export_stitched_smart_pdf", {
+        stitchedPath,
+        outputPdf: out,
+        pageAspectRatio: selectedRatio,
+      });
+      alert(`已按统一尺寸沿空白行智能切分为 ${pages} 页 PDF！`);
+    } catch (err) {
+      alert(`导出 PDF 失败：${String(err)}`);
+    }
   };
 }

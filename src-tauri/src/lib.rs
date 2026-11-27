@@ -27,6 +27,7 @@ struct AppState {
     config: Mutex<CaptureConfig>,
     snapshots: Mutex<HashMap<u32, MonitorSnapshot>>,
     active_session: Mutex<Option<ActiveSession>>,
+    last_region_aspect: Mutex<f64>,
     last_review: Mutex<Option<ReviewPayload>>,
 }
 
@@ -39,6 +40,7 @@ pub struct ReviewPayload {
     pub image_paths: Vec<String>,
     pub stitched_path: Option<String>,
     pub stitch_count: u32,
+    pub region_aspect_ratio: f64,
 }
 
 #[tauri::command]
@@ -59,6 +61,36 @@ fn get_monitor_snapshot(state: State<'_, AppState>, monitor_id: u32) -> Option<M
 #[tauri::command]
 fn get_review_payload(state: State<'_, AppState>) -> Option<ReviewPayload> {
     state.last_review.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if !p.exists() {
+        return Err(format!("目录不存在: {path}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&p)
+            .spawn()
+            .map_err(|e| format!("打开文件夹失败: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&p)
+            .spawn()
+            .map_err(|e| format!("打开文件夹失败: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&p)
+            .spawn()
+            .map_err(|e| format!("打开文件夹失败: {e}"))?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -207,6 +239,10 @@ async fn confirm_region(
         .build()
         .map_err(|e| e.to_string())?;
 
+    // Record selected region's height/width aspect ratio for default scroll pagination
+    let aspect = (region.height.max(1) as f64) / (region.width.max(1) as f64);
+    *state.last_region_aspect.lock().unwrap() = aspect;
+
     // 3. Start background Rust worker
     let session = match cfg.capture_mode {
         CaptureMode::Page => spawn_page_worker(app.clone(), region, session_dir, cfg),
@@ -257,6 +293,11 @@ async fn finish_monitoring(app: AppHandle, state: State<'_, AppState>) -> Result
         let _ = handle.join();
     }
 
+    let region_aspect = {
+        let v = *state.last_region_aspect.lock().unwrap();
+        if v > 0.05 { v } else { 1.4142 }
+    };
+
     let payload = ReviewPayload {
         is_scroll: sess.is_scroll,
         session_dir: sess.session_dir.to_string_lossy().to_string(),
@@ -275,6 +316,7 @@ async fn finish_monitoring(app: AppHandle, state: State<'_, AppState>) -> Result
             .as_ref()
             .map(|p| p.to_string_lossy().to_string()),
         stitch_count: *sess.stitch_count.lock().unwrap(),
+        region_aspect_ratio: region_aspect,
     };
 
     let has_content = if payload.is_scroll {
@@ -367,11 +409,16 @@ fn export_slides_pdf(image_paths: Vec<String>, output_pdf: String) -> Result<usi
 }
 
 #[tauri::command]
-fn export_stitched_smart_pdf(stitched_path: String, output_pdf: String) -> Result<usize, String> {
+fn export_stitched_smart_pdf(
+    stitched_path: String,
+    output_pdf: String,
+    page_aspect_ratio: Option<f64>,
+) -> Result<usize, String> {
     let rgba = image::open(&stitched_path)
         .map_err(|e| format!("读取长图失败: {e}"))?
         .to_rgba8();
-    let pages = smart_split_image(&rgba, 1.414);
+    let ratio = page_aspect_ratio.unwrap_or(1.4142).clamp(0.25, 4.0);
+    let pages = smart_split_image(&rgba, ratio);
     let count = pages.len();
     write_rgba_pages_to_pdf(&pages, &PathBuf::from(&output_pdf))?;
     Ok(count)
@@ -389,8 +436,12 @@ pub fn run() {
                         return;
                     }
                     let state = app.state::<AppState>();
-                    if shortcut.matches(Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyA) {
-                        let _ = app.emit("hotkey-select", ());
+                    if shortcut.matches(Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyA)
+                        || shortcut.matches(Modifiers::CONTROL | Modifiers::ALT, Code::KeyA)
+                    {
+                        if let Some(m) = app.get_webview_window("main") {
+                            let _ = m.emit("hotkey-select", ());
+                        }
                     } else if shortcut.matches(Modifiers::empty(), Code::F7) {
                         if let Some(sess) = state.active_session.lock().unwrap().as_ref() {
                             sess.manual_snap_flag.store(true, Ordering::Relaxed);
@@ -409,6 +460,10 @@ pub fn run() {
                 Some(Modifiers::CONTROL | Modifiers::SHIFT),
                 Code::KeyA,
             ));
+            let _ = gs.register(Shortcut::new(
+                Some(Modifiers::CONTROL | Modifiers::ALT),
+                Code::KeyA,
+            ));
             let _ = gs.register(Shortcut::new(None, Code::F7));
             let _ = gs.register(Shortcut::new(None, Code::F8));
             let _ = gs.register(Shortcut::new(None, Code::F9));
@@ -419,6 +474,7 @@ pub fn run() {
             get_default_output_dir,
             get_monitor_snapshot,
             get_review_payload,
+            open_folder,
             load_image_data_url,
             start_region_selection,
             cancel_selection,

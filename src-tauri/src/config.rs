@@ -78,8 +78,8 @@ impl Default for CaptureConfig {
             dedup_hamming_threshold: 10,
 
             scroll_poll_interval_ms: 100,
-            scroll_auto_step_notches: 3,
-            scroll_auto_delay_ms: 450,
+            scroll_auto_step_notches: 2,
+            scroll_auto_delay_ms: 800,
             scroll_bottom_stop_retries: 3,
             scroll_strip_height: 72,
             scroll_min_shift_px: 12,

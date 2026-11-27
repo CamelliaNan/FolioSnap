@@ -63,6 +63,7 @@ export interface ReviewPayload {
   imagePaths: string[];
   stitchedPath: string | null;
   stitchCount: number;
+  regionAspectRatio: number;
 }
 
 export interface SlideCapturedEvent {
