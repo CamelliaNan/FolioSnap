@@ -19,8 +19,10 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
   if (!payload) return;
 
   let kept = [...payload.imagePaths];
-  const deletedStack: Array<{ idx: number; path: string }> = [];
-  let selectedIdx = 0;
+  const deletedBatches: Array<Array<{ idx: number; path: string }>> = [];
+  let selectedSet = new Set<number>(kept.length > 0 ? [0] : []);
+  let activeIdx = 0;
+  let anchorIdx = 0;
   let previewToken = 0;
   let gridRenderToken = 0;
 
@@ -75,11 +77,14 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
   const grid = document.getElementById("gallery-grid") as HTMLDivElement;
   const preview = document.getElementById("preview-pane") as HTMLDivElement;
   const summary = document.getElementById("rev-summary") as HTMLSpanElement;
+  const btnDel = document.getElementById("btn-del") as HTMLButtonElement;
   const btnUndo = document.getElementById("btn-undo") as HTMLButtonElement;
   const cbRenum = document.getElementById("cb-renum") as HTMLInputElement;
 
   const thumbCache = new Map<string, string>();
   let itemNodes: HTMLDivElement[] = [];
+
+  const totalDeletedCount = () => deletedBatches.reduce((acc, b) => acc + b.length, 0);
 
   const loadThumb = async (path: string, maxWidth: number): Promise<string> => {
     const key = `${path}:${maxWidth}`;
@@ -89,14 +94,31 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
     return url;
   };
 
+  const syncSelectionUI = () => {
+    const selCount = selectedSet.size;
+    summary.textContent = `共保留 ${kept.length} 张截图（已选 ${selCount} 张 · 待清理废片 ${totalDeletedCount()} 张）`;
+    btnDel.disabled = selCount === 0;
+    btnDel.textContent = selCount > 0 ? `删除选中废片 (${selCount})` : "删除选中废片 (Del)";
+    btnUndo.disabled = deletedBatches.length === 0;
+
+    for (let i = 0; i < itemNodes.length; i++) {
+      const node = itemNodes[i];
+      const isSel = selectedSet.has(i);
+      node.classList.toggle("selected", isSel);
+      node.classList.toggle("active-preview", i === activeIdx);
+      const cb = node.querySelector(".slide-check") as HTMLInputElement | null;
+      if (cb) cb.checked = isSel;
+    }
+  };
+
   const renderPreview = async () => {
     const myToken = ++previewToken;
     if (kept.length === 0) {
       preview.textContent = "当前没有保留的截图";
       return;
     }
-    selectedIdx = Math.max(0, Math.min(kept.length - 1, selectedIdx));
-    const targetPath = kept[selectedIdx];
+    activeIdx = Math.max(0, Math.min(kept.length - 1, activeIdx));
+    const targetPath = kept[activeIdx];
     try {
       const url = await loadThumb(targetPath, 960);
       if (myToken !== previewToken) return;
@@ -108,22 +130,49 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
     }
   };
 
-  const selectIndex = (idx: number) => {
+  const handleCardClick = (idx: number, e: MouseEvent) => {
     if (idx < 0 || idx >= kept.length) return;
-    if (itemNodes[selectedIdx]) {
-      itemNodes[selectedIdx].classList.remove("selected");
+    const isCtrl = e.ctrlKey || e.metaKey;
+    if (e.shiftKey) {
+      const start = Math.min(anchorIdx, idx);
+      const end = Math.max(anchorIdx, idx);
+      if (!isCtrl) selectedSet.clear();
+      for (let k = start; k <= end; k++) selectedSet.add(k);
+    } else if (isCtrl) {
+      if (selectedSet.has(idx)) selectedSet.delete(idx);
+      else selectedSet.add(idx);
+      anchorIdx = idx;
+    } else {
+      selectedSet = new Set([idx]);
+      anchorIdx = idx;
     }
-    selectedIdx = idx;
-    if (itemNodes[selectedIdx]) {
-      itemNodes[selectedIdx].classList.add("selected");
-    }
+    activeIdx = idx;
+    syncSelectionUI();
+    void renderPreview();
+  };
+
+  const handleCheckboxToggle = (idx: number, checked: boolean) => {
+    if (checked) selectedSet.add(idx);
+    else selectedSet.delete(idx);
+    anchorIdx = idx;
+    activeIdx = idx;
+    syncSelectionUI();
+    void renderPreview();
+  };
+
+  const selectSingle = (idx: number) => {
+    if (kept.length === 0) return;
+    const clamped = Math.max(0, Math.min(kept.length - 1, idx));
+    selectedSet = new Set([clamped]);
+    activeIdx = clamped;
+    anchorIdx = clamped;
+    syncSelectionUI();
+    itemNodes[clamped]?.scrollIntoView({ block: "nearest" });
     void renderPreview();
   };
 
   const rebuildGrid = () => {
     const myGridToken = ++gridRenderToken;
-    summary.textContent = `共保留 ${kept.length} 张截图（待清理废片 ${deletedStack.length} 张）`;
-    btnUndo.disabled = deletedStack.length === 0;
     grid.innerHTML = "";
     itemNodes = [];
 
@@ -131,13 +180,20 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
       const p = kept[i];
       const name = p.split(/[\\/]/).pop() || p;
       const item = document.createElement("div");
-      item.className = `slide-item${i === selectedIdx ? " selected" : ""}`;
-      item.innerHTML = `<img alt="${name}" /><span class="slide-caption">#${String(i + 1).padStart(3, "0")} ${name}</span>`;
-      item.addEventListener("click", () => selectIndex(i));
+      item.className = "slide-item";
+      item.innerHTML = `<input type="checkbox" class="slide-check" title="勾选/取消勾选" /><img alt="${name}" /><span class="slide-caption">#${String(i + 1).padStart(3, "0")} ${name}</span>`;
+
+      const cb = item.querySelector(".slide-check") as HTMLInputElement;
+      cb.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        handleCheckboxToggle(i, cb.checked);
+      });
+      item.addEventListener("click", (ev) => handleCardClick(i, ev));
       grid.appendChild(item);
       itemNodes.push(item);
     }
 
+    syncSelectionUI();
     void renderPreview();
 
     // Load thumbnails cleanly in small batches to avoid saturating IPC
@@ -162,20 +218,42 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
     })();
   };
 
-  const deleteCurrent = () => {
-    if (kept.length === 0) return;
-    const [removed] = kept.splice(selectedIdx, 1);
-    deletedStack.push({ idx: selectedIdx, path: removed });
-    selectedIdx = Math.min(selectedIdx, Math.max(0, kept.length - 1));
+  const deleteSelected = () => {
+    if (selectedSet.size === 0 || kept.length === 0) return;
+    const sortedDesc = Array.from(selectedSet)
+      .filter((i) => i >= 0 && i < kept.length)
+      .sort((a, b) => b - a);
+    if (sortedDesc.length === 0) return;
+
+    const batch: Array<{ idx: number; path: string }> = [];
+    for (const idx of sortedDesc) {
+      const [removed] = kept.splice(idx, 1);
+      batch.push({ idx, path: removed });
+    }
+    // Store ascending so undo re-inserts at exact original positions
+    batch.reverse();
+    deletedBatches.push(batch);
+
+    const nextIdx = Math.min(sortedDesc[sortedDesc.length - 1], Math.max(0, kept.length - 1));
+    selectedSet = kept.length > 0 ? new Set([nextIdx]) : new Set();
+    activeIdx = nextIdx;
+    anchorIdx = nextIdx;
     rebuildGrid();
   };
 
-  document.getElementById("btn-del")!.onclick = deleteCurrent;
+  btnDel.onclick = deleteSelected;
   btnUndo.onclick = () => {
-    const last = deletedStack.pop();
-    if (!last) return;
-    kept.splice(Math.min(last.idx, kept.length), 0, last.path);
-    selectedIdx = Math.min(last.idx, kept.length - 1);
+    const batch = deletedBatches.pop();
+    if (!batch || batch.length === 0) return;
+    const restoredIndices: number[] = [];
+    for (const entry of batch) {
+      const pos = Math.min(entry.idx, kept.length);
+      kept.splice(pos, 0, entry.path);
+      restoredIndices.push(pos);
+    }
+    selectedSet = new Set(restoredIndices);
+    activeIdx = restoredIndices[0] ?? 0;
+    anchorIdx = activeIdx;
     rebuildGrid();
   };
 
@@ -197,10 +275,11 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
   };
 
   document.getElementById("btn-confirm")!.onclick = async () => {
+    const allDeleted = deletedBatches.flatMap((b) => b.map((d) => d.path));
     await invoke("finalize_slides", {
       sessionDir: payload.sessionDir,
       keptPaths: kept,
-      deletedPaths: deletedStack.map((d) => d.path),
+      deletedPaths: allDeleted,
       prefix: payload.prefix,
       renumber: cbRenum.checked,
     });
@@ -208,9 +287,17 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
   };
 
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Delete") deleteCurrent();
-    else if (e.key === "ArrowRight" || e.key === "ArrowDown") selectIndex(selectedIdx + 1);
-    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") selectIndex(selectedIdx - 1);
+    if ((e.ctrlKey || e.metaKey) && e.code === "KeyA") {
+      e.preventDefault();
+      selectedSet = new Set(kept.map((_, i) => i));
+      syncSelectionUI();
+    } else if (e.key === "Delete") {
+      deleteSelected();
+    } else if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+      selectSingle(activeIdx + 1);
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      selectSingle(activeIdx - 1);
+    }
   });
 
   rebuildGrid();

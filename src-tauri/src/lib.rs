@@ -448,8 +448,8 @@ async fn confirm_region(
         CaptureMode::Scroll => "scroll",
     };
     let bar_url = format!("index.html?view=minibar&mode={mode_q}");
-    let bar_w = if cfg.capture_mode == CaptureMode::Page { 540.0 } else { 470.0 };
-    let bar_h = 84.0;
+    let bar_w = if cfg.capture_mode == CaptureMode::Page { 640.0 } else { 540.0 };
+    let bar_h = 88.0;
     let bar_y = (region.logical_y + region.logical_h + 10.0).max(12.0);
     let _minibar = WebviewWindowBuilder::new(&app, "minibar", WebviewUrl::App(bar_url.into()))
         .title("FolioSnap Monitor")
