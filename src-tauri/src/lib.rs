@@ -8,7 +8,7 @@ pub mod storage;
 
 use crate::capture::{
     capture_all_monitor_snapshots, spawn_page_worker, spawn_scroll_worker, ActiveSession,
-    MonitorSnapshot,
+    MonitorLiveState, MonitorSnapshot,
 };
 use crate::config::{default_output_dir, CaptureConfig, CaptureMode, CaptureRegion, ScrollSubmode};
 use crate::macos_utils::{
@@ -531,7 +531,7 @@ fn sanitize_doc_name(raw: &str) -> String {
 async fn confirm_region(
     app: AppHandle,
     state: State<'_, AppState>,
-    region: CaptureRegion,
+    mut region: CaptureRegion,
 ) -> Result<(), String> {
     close_all_selectors(&app);
     // Wait briefly so the selector overlay is completely gone before auto-scroll/capture starts
@@ -558,6 +558,13 @@ async fn confirm_region(
     // - macOS: logical points (matches AppKit)
     // - Windows: physical pixels (100% accurate across mixed-DPI multi-monitor setups)
     let mon_snap_opt = state.snapshots.lock().unwrap().get(&region.monitor_id).cloned();
+    if let Some(ref s) = mon_snap_opt {
+        region.phys_x = s.x + (region.rel_x as i32);
+        region.phys_y = s.y + (region.rel_y as i32);
+    } else {
+        region.phys_x = region.phys_center_x - (region.width as i32) / 2;
+        region.phys_y = region.phys_center_y - (region.height as i32) / 2;
+    }
 
     let pad = 4.0;
     let border_win = WebviewWindowBuilder::new(
@@ -667,6 +674,16 @@ async fn confirm_region(
     *state.active_session.lock().unwrap() = Some(session);
 
     Ok(())
+}
+
+#[tauri::command]
+fn get_monitor_live_state(state: State<'_, AppState>) -> Option<MonitorLiveState> {
+    state
+        .active_session
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|sess| sess.live_state.lock().unwrap().clone())
 }
 
 #[tauri::command]
@@ -954,6 +971,7 @@ pub fn run() {
             start_region_selection,
             cancel_selection,
             confirm_region,
+            get_monitor_live_state,
             toggle_pause,
             request_manual_snap,
             finish_monitoring,

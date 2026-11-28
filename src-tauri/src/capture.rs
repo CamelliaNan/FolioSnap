@@ -65,6 +65,177 @@ pub struct MonitorStatusEvent {
     pub color: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorLiveState {
+    pub is_scroll: bool,
+    pub count: usize,
+    pub total_height: u32,
+    pub stitch_count: u32,
+    pub status_text: String,
+    pub status_color: String,
+    pub thumb_data_url: String,
+}
+
+#[cfg(target_os = "windows")]
+mod win_gdi {
+    use image::RgbaImage;
+    use std::ffi::c_void;
+
+    const SRCCOPY: u32 = 0x00CC0020;
+    const DIB_RGB_COLORS: u32 = 0;
+    const BI_RGB: u32 = 0;
+
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[repr(C)]
+    struct RgbQuad {
+        blue: u8,
+        green: u8,
+        red: u8,
+        reserved: u8,
+    }
+
+    #[repr(C)]
+    struct BitmapInfo {
+        bmi_header: BitmapInfoHeader,
+        bmi_colors: [RgbQuad; 1],
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+        fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+        fn DeleteDC(hdc: *mut c_void) -> i32;
+        fn CreateCompatibleBitmap(hdc: *mut c_void, cx: i32, cy: i32) -> *mut c_void;
+        fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
+        fn DeleteObject(ho: *mut c_void) -> i32;
+        fn BitBlt(
+            hdc: *mut c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            hdc_src: *mut c_void,
+            x1: i32,
+            y1: i32,
+            rop: u32,
+        ) -> i32;
+        fn GetDIBits(
+            hdc: *mut c_void,
+            hbm: *mut c_void,
+            start: u32,
+            c_lines: u32,
+            lpv_bits: *mut c_void,
+            lpbmi: *mut BitmapInfo,
+            usage: u32,
+        ) -> i32;
+    }
+
+    /// Ultra-fast (~2-4ms) Win32 GDI BitBlt capture of an exact virtual-screen rectangle.
+    /// Avoids xcap's Windows Graphics Capture (WGC) session startup and FrameArrived stalls on static slides.
+    pub fn capture_region_gdi(abs_x: i32, abs_y: i32, width: u32, height: u32) -> Result<RgbaImage, String> {
+        if width == 0 || height == 0 {
+            return Err("invalid capture size".into());
+        }
+        let w = width as i32;
+        let h = height as i32;
+        unsafe {
+            let screen_dc = GetDC(std::ptr::null_mut());
+            if screen_dc.is_null() {
+                return Err("GetDC failed".into());
+            }
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            if mem_dc.is_null() {
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                return Err("CreateCompatibleDC failed".into());
+            }
+            let hbm = CreateCompatibleBitmap(screen_dc, w, h);
+            if hbm.is_null() {
+                DeleteDC(mem_dc);
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                return Err("CreateCompatibleBitmap failed".into());
+            }
+            let old = SelectObject(mem_dc, hbm);
+            let ok = BitBlt(mem_dc, 0, 0, w, h, screen_dc, abs_x, abs_y, SRCCOPY);
+            if ok == 0 {
+                SelectObject(mem_dc, old);
+                DeleteObject(hbm);
+                DeleteDC(mem_dc);
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                return Err("BitBlt failed".into());
+            }
+
+            let mut bmi = BitmapInfo {
+                bmi_header: BitmapInfoHeader {
+                    bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                    bi_width: w,
+                    bi_height: -h,
+                    bi_planes: 1,
+                    bi_bit_count: 32,
+                    bi_compression: BI_RGB,
+                    bi_size_image: 0,
+                    bi_x_pels_per_meter: 0,
+                    bi_y_pels_per_meter: 0,
+                    bi_clr_used: 0,
+                    bi_clr_important: 0,
+                },
+                bmi_colors: [RgbQuad {
+                    blue: 0,
+                    green: 0,
+                    red: 0,
+                    reserved: 0,
+                }],
+            };
+
+            let mut bgra = vec![0u8; (width as usize) * (height as usize) * 4];
+            let lines = GetDIBits(
+                mem_dc,
+                hbm,
+                0,
+                height,
+                bgra.as_mut_ptr() as *mut c_void,
+                &mut bmi as *mut BitmapInfo,
+                DIB_RGB_COLORS,
+            );
+
+            SelectObject(mem_dc, old);
+            DeleteObject(hbm);
+            DeleteDC(mem_dc);
+            ReleaseDC(std::ptr::null_mut(), screen_dc);
+
+            if lines == 0 {
+                return Err("GetDIBits failed".into());
+            }
+
+            for px in bgra.chunks_exact_mut(4) {
+                px.swap(0, 2);
+                px[3] = 255;
+            }
+            RgbaImage::from_raw(width, height, bgra)
+                .ok_or_else(|| "RgbaImage::from_raw failed".into())
+        }
+    }
+}
+
 pub fn encode_rgba_data_url(img: &RgbaImage, max_w: Option<u32>, jpeg_quality: Option<u8>) -> Result<String, String> {
     let resized = if let Some(mw) = max_w {
         if img.width() > mw {
@@ -161,6 +332,15 @@ fn grab_region_with_cache(
     region: &CaptureRegion,
     cached: &mut Option<Monitor>,
 ) -> Result<RgbaImage, String> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(img) =
+            win_gdi::capture_region_gdi(region.phys_x, region.phys_y, region.width, region.height)
+        {
+            return Ok(img);
+        }
+    }
+
     if cached.is_none() {
         *cached = Some(find_monitor(region.monitor_id)?);
     }
@@ -226,6 +406,7 @@ pub struct ActiveSession {
     pub saved_paths: Arc<Mutex<Vec<PathBuf>>>,
     pub stitched_path: Arc<Mutex<Option<PathBuf>>>,
     pub stitch_count: Arc<Mutex<u32>>,
+    pub live_state: Arc<Mutex<MonitorLiveState>>,
     pub join_handle: Option<JoinHandle<()>>,
 }
 
@@ -239,11 +420,21 @@ pub fn spawn_page_worker(
     let paused_flag = Arc::new(AtomicBool::new(false));
     let manual_snap_flag = Arc::new(AtomicBool::new(false));
     let saved_paths = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let live_state = Arc::new(Mutex::new(MonitorLiveState {
+        is_scroll: false,
+        count: 0,
+        total_height: 0,
+        stitch_count: 0,
+        status_text: "监控中，等待画面变化".to_string(),
+        status_color: "#2D6A4F".to_string(),
+        thumb_data_url: String::new(),
+    }));
 
     let stop_c = stop_flag.clone();
     let paused_c = paused_flag.clone();
     let manual_c = manual_snap_flag.clone();
     let paths_c = saved_paths.clone();
+    let live_c = live_state.clone();
     let dir_c = session_dir.clone();
     let prefix = config.filename_prefix.clone();
 
@@ -256,6 +447,11 @@ pub fn spawn_page_worker(
         let mut emit_status = |text: &str, color: &str| {
             if last_status != text {
                 last_status = text.to_string();
+                {
+                    let mut st = live_c.lock().unwrap();
+                    st.status_text = text.to_string();
+                    st.status_color = color.to_string();
+                }
                 let _ = app.emit(
                     "monitor-status",
                     MonitorStatusEvent {
@@ -296,6 +492,11 @@ pub fn spawn_page_worker(
                     };
                     if let Some((p, cnt)) = count {
                         let thumb = encode_rgba_data_url(&rgba, Some(160), Some(80)).unwrap_or_default();
+                        {
+                            let mut st = live_c.lock().unwrap();
+                            st.count = cnt;
+                            st.thumb_data_url = thumb.clone();
+                        }
                         let _ = app.emit(
                             "slide-captured",
                             SlideCapturedEvent {
@@ -329,6 +530,11 @@ pub fn spawn_page_worker(
                         };
                         if let Some((p, cnt)) = saved {
                             let thumb = encode_rgba_data_url(&rgba, Some(160), Some(80)).unwrap_or_default();
+                            {
+                                let mut st = live_c.lock().unwrap();
+                                st.count = cnt;
+                                st.thumb_data_url = thumb.clone();
+                            }
                             let _ = app.emit(
                                 "slide-captured",
                                 SlideCapturedEvent {
@@ -370,6 +576,7 @@ pub fn spawn_page_worker(
         saved_paths,
         stitched_path: Arc::new(Mutex::new(None)),
         stitch_count: Arc::new(Mutex::new(0)),
+        live_state,
         join_handle: Some(handle),
     }
 }
@@ -385,11 +592,21 @@ pub fn spawn_scroll_worker(
     let manual_snap_flag = Arc::new(AtomicBool::new(false));
     let stitched_path = Arc::new(Mutex::new(None::<PathBuf>));
     let stitch_count = Arc::new(Mutex::new(0u32));
+    let live_state = Arc::new(Mutex::new(MonitorLiveState {
+        is_scroll: true,
+        count: 0,
+        total_height: 0,
+        stitch_count: 0,
+        status_text: "滚动拼接监控中...".to_string(),
+        status_color: "#2D6A4F".to_string(),
+        thumb_data_url: String::new(),
+    }));
 
     let stop_c = stop_flag.clone();
     let paused_c = paused_flag.clone();
     let stitched_c = stitched_path.clone();
     let count_c = stitch_count.clone();
+    let live_c = live_state.clone();
     let dir_c = session_dir.clone();
     let prefix = config.filename_prefix.clone();
 
@@ -400,6 +617,11 @@ pub fn spawn_scroll_worker(
         let mut emit_status = |text: &str, color: &str| {
             if last_status != text {
                 last_status = text.to_string();
+                {
+                    let mut st = live_c.lock().unwrap();
+                    st.status_text = text.to_string();
+                    st.status_color = color.to_string();
+                }
                 let _ = app.emit(
                     "monitor-status",
                     MonitorStatusEvent {
@@ -589,6 +811,7 @@ pub fn spawn_scroll_worker(
         saved_paths: Arc::new(Mutex::new(Vec::new())),
         stitched_path,
         stitch_count,
+        live_state,
         join_handle: Some(handle),
     }
 }

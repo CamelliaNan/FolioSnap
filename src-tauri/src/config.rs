@@ -119,6 +119,11 @@ pub struct CaptureRegion {
     pub logical_y: f64,
     pub logical_w: f64,
     pub logical_h: f64,
+    /// Global physical top-left for direct OS region capture (Win32 GDI BitBlt)
+    #[serde(default)]
+    pub phys_x: i32,
+    #[serde(default)]
+    pub phys_y: i32,
     /// Global physical center for auto-scroll wheel events
     pub phys_center_x: i32,
     pub phys_center_y: i32,
