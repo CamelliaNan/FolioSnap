@@ -1,7 +1,7 @@
-//! macOS native helpers: Full-Screen Space overlay support & Screen Recording / Accessibility pre-flight checks.
+//! macOS native helpers: Main-thread-safe Full-Screen Space overlays & pre-flight permission checks.
 
 use serde::Serialize;
-use tauri::WebviewWindow;
+use tauri::{AppHandle, WebviewWindow};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,33 +33,49 @@ mod mac {
         fn objc_msgSend();
     }
 
-    /// Make an NSWindow float above BOTH regular Spaces and Full-Screen App Spaces
-    /// (e.g. full-screen Chrome/Safari/Keynote) without forcing macOS to switch back to Desktop.
+    /// Safely configure an NSWindow on the macOS Main Thread to float above BOTH
+    /// regular Desktop Spaces and Full-Screen App Spaces without switching Spaces.
     pub fn configure_fullscreen_overlay(win: &WebviewWindow, window_level: isize) {
-        let Ok(raw_ptr) = win.ns_window() else {
-            return;
-        };
-        let ns_win = raw_ptr as *mut c_void;
-        if ns_win.is_null() {
-            return;
-        }
+        let win_clone = win.clone();
+        let _ = win.run_on_main_thread(move || {
+            let Ok(raw_ptr) = win_clone.ns_window() else {
+                return;
+            };
+            let ns_win = raw_ptr as *mut c_void;
+            if ns_win.is_null() {
+                return;
+            }
 
-        // NSWindowCollectionBehaviorCanJoinAllSpaces (1 << 0)
-        // | NSWindowCollectionBehaviorStationary (1 << 4)
-        // | NSWindowCollectionBehaviorFullScreenAuxiliary (1 << 8)
-        const BEHAVIOR: usize = (1 << 0) | (1 << 4) | (1 << 8);
+            // NSWindowCollectionBehaviorCanJoinAllSpaces (1 << 0)
+            // | NSWindowCollectionBehaviorFullScreenAuxiliary (1 << 8)
+            const BEHAVIOR: usize = (1 << 0) | (1 << 8);
 
-        unsafe {
-            let sel_behavior = sel_registerName(c"setCollectionBehavior:".as_ptr());
-            let send_usize: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) =
-                std::mem::transmute(objc_msgSend as *const ());
-            send_usize(ns_win, sel_behavior, BEHAVIOR);
+            unsafe {
+                let sel_behavior = sel_registerName(c"setCollectionBehavior:".as_ptr());
+                let send_usize: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) =
+                    std::mem::transmute(objc_msgSend as *const ());
+                send_usize(ns_win, sel_behavior, BEHAVIOR);
 
-            let sel_level = sel_registerName(c"setLevel:".as_ptr());
-            let send_isize: unsafe extern "C" fn(*mut c_void, *mut c_void, isize) =
-                std::mem::transmute(objc_msgSend as *const ());
-            send_isize(ns_win, sel_level, window_level);
-        }
+                let sel_level = sel_registerName(c"setLevel:".as_ptr());
+                let send_isize: unsafe extern "C" fn(*mut c_void, *mut c_void, isize) =
+                    std::mem::transmute(objc_msgSend as *const ());
+                send_isize(ns_win, sel_level, window_level);
+            }
+        });
+    }
+
+    /// Safely toggle macOS ActivationPolicy on the Main Thread (Accessory during
+    /// overlay/monitoring so macOS never switches away from a full-screen Space).
+    pub fn set_accessory_mode(app: &AppHandle, accessory: bool) {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let policy = if accessory {
+                tauri::ActivationPolicy::Accessory
+            } else {
+                tauri::ActivationPolicy::Regular
+            };
+            let _ = app_clone.set_activation_policy(policy);
+        });
     }
 
     pub fn check_permissions() -> PermissionStatus {
@@ -95,6 +111,8 @@ mod mac {
 
     pub fn configure_fullscreen_overlay(_win: &WebviewWindow, _window_level: isize) {}
 
+    pub fn set_accessory_mode(_app: &AppHandle, _accessory: bool) {}
+
     pub fn check_permissions() -> PermissionStatus {
         PermissionStatus {
             is_macos: false,
@@ -112,5 +130,5 @@ mod mac {
 
 pub use mac::{
     check_permissions, configure_fullscreen_overlay, open_accessibility_settings,
-    request_screen_recording,
+    request_screen_recording, set_accessory_mode,
 };

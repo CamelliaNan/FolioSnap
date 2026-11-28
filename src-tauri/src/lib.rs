@@ -13,7 +13,7 @@ use crate::capture::{
 use crate::config::{default_output_dir, CaptureConfig, CaptureMode, CaptureRegion};
 use crate::macos_utils::{
     check_permissions, configure_fullscreen_overlay, open_accessibility_settings,
-    request_screen_recording, PermissionStatus,
+    request_screen_recording, set_accessory_mode, PermissionStatus,
 };
 use crate::pdf_export::{write_images_to_pdf, write_rgba_pages_to_pdf};
 use crate::stitcher::smart_split_image;
@@ -366,15 +366,13 @@ async fn start_region_selection(
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.hide();
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-    }
+    set_accessory_mode(&app, true);
     std::thread::sleep(std::time::Duration::from_millis(160));
 
     let snaps = match capture_all_monitor_snapshots() {
         Ok(s) => s,
         Err(e) => {
+            set_accessory_mode(&app, false);
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.show();
                 let _ = main_win.set_focus();
@@ -436,10 +434,7 @@ fn close_all_selectors(app: &AppHandle) {
 #[tauri::command]
 fn cancel_selection(app: AppHandle) {
     close_all_selectors(&app);
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
-    }
+    set_accessory_mode(&app, false);
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.show();
         let _ = main_win.set_focus();
@@ -650,10 +645,7 @@ async fn finish_monitoring(
 
     *state.last_review.lock().unwrap() = Some(payload.clone());
 
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
-    }
+    set_accessory_mode(&app, false);
 
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.show();
@@ -779,12 +771,6 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            if let Some(main_win) = app.get_webview_window("main") {
-                let _ = main_win.set_visible_on_all_workspaces(true);
-                configure_fullscreen_overlay(&main_win, 3);
-            }
-
             let gs = app.global_shortcut();
             let _ = gs.register(Shortcut::new(None, Code::F7));
             let _ = gs.register(Shortcut::new(None, Code::F8));
