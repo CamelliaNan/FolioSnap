@@ -382,6 +382,7 @@ async fn start_region_selection(
                 e.to_string()
             })?;
 
+        let _ = win.set_visible_on_all_workspaces(true);
         let _ = win.set_position(PhysicalPosition::new(snap.x, snap.y));
         let _ = win.set_size(PhysicalSize::new(snap.width, snap.height));
         let _ = win.show();
@@ -463,6 +464,7 @@ async fn confirm_region(
     .build()
     .map_err(|e| e.to_string())?;
     let _ = border_win.set_ignore_cursor_events(true);
+    let _ = border_win.set_visible_on_all_workspaces(true);
 
     let mode_q = match cfg.capture_mode {
         CaptureMode::Page => "page",
@@ -472,7 +474,7 @@ async fn confirm_region(
     let bar_w = if cfg.capture_mode == CaptureMode::Page { 640.0 } else { 540.0 };
     let bar_h = 88.0;
     let bar_y = (region.logical_y + region.logical_h + 10.0).max(12.0);
-    let _minibar = WebviewWindowBuilder::new(&app, "minibar", WebviewUrl::App(bar_url.into()))
+    let minibar = WebviewWindowBuilder::new(&app, "minibar", WebviewUrl::App(bar_url.into()))
         .title("FolioSnap Monitor")
         .decorations(false)
         .transparent(true)
@@ -484,6 +486,7 @@ async fn confirm_region(
         .position(region.logical_x.max(12.0), bar_y)
         .build()
         .map_err(|e| e.to_string())?;
+    let _ = minibar.set_visible_on_all_workspaces(true);
 
     let aspect = (region.height.max(1) as f64) / (region.width.max(1) as f64);
     *state.last_region_aspect.lock().unwrap() = aspect;
@@ -732,6 +735,11 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.set_visible_on_all_workspaces(true);
+            }
+
             let gs = app.global_shortcut();
             let _ = gs.register(Shortcut::new(None, Code::F7));
             let _ = gs.register(Shortcut::new(None, Code::F8));

@@ -59,9 +59,16 @@ export async function renderSelectorView(root: HTMLElement, monitorId: number): 
     bgImg.src = snap.dataUrl;
   });
 
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  let logicalW = window.innerWidth;
+  let logicalH = window.innerHeight;
+
   const resizeCanvas = () => {
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
+    logicalW = window.innerWidth;
+    logicalH = window.innerHeight;
+    canvas.width = Math.round(logicalW * dpr);
+    canvas.height = Math.round(logicalH * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
   resizeCanvas();
 
@@ -70,12 +77,12 @@ export async function renderSelectorView(root: HTMLElement, monitorId: number): 
   let dragStart = { x: 0, y: 0 };
   let moveOffset = { x: 0, y: 0 };
   let activeHandle: string | null = null;
-  let cursor = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+  let cursor = { x: logicalW / 2, y: logicalH / 2 };
   let cursorInside = false;
   let zoom = 5;
 
-  const scaleX = () => snap.width / Math.max(1, canvas.width);
-  const scaleY = () => snap.height / Math.max(1, canvas.height);
+  const scaleX = () => snap.width / Math.max(1, logicalW);
+  const scaleY = () => snap.height / Math.max(1, logicalH);
 
   const getHandles = (r: Rect): Record<string, Rect> => {
     const hs = HANDLE_SIZE;
@@ -116,9 +123,9 @@ export async function renderSelectorView(root: HTMLElement, monitorId: number): 
 
     const tbW = confirmBar.offsetWidth || 300;
     const tbH = confirmBar.offsetHeight || 38;
-    const x = Math.max(10, Math.min(canvas.width - tbW - 10, sel.x + sel.w - tbW));
+    const x = Math.max(10, Math.min(logicalW - tbW - 10, sel.x + sel.w - tbW));
     let y = sel.y + sel.h + 10;
-    if (y + tbH > canvas.height - 10) {
+    if (y + tbH > logicalH - 10) {
       y = sel.y - tbH - 10;
     }
     if (y < 10) y = sel.y + sel.h - tbH - 10;
@@ -135,8 +142,8 @@ export async function renderSelectorView(root: HTMLElement, monitorId: number): 
 
     let mx = cursor.x + off;
     let my = cursor.y + off;
-    if (mx + totalW > canvas.width - 8) mx = cursor.x - off - totalW;
-    if (my + totalH > canvas.height - 8) my = cursor.y - off - totalH;
+    if (mx + totalW > logicalW - 8) mx = cursor.x - off - totalW;
+    if (my + totalH > logicalH - 8) my = cursor.y - off - totalH;
     mx = Math.max(8, Math.round(mx));
     my = Math.max(8, Math.round(my));
 
@@ -205,26 +212,29 @@ export async function renderSelectorView(root: HTMLElement, monitorId: number): 
   };
 
   const render = () => {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(srcCanvas, 0, 0, canvas.width, canvas.height);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, logicalW, logicalH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(srcCanvas, 0, 0, logicalW, logicalH);
 
     // Dim mask outside selection
     ctx.fillStyle = "rgba(0, 0, 0, 0.44)";
     ctx.beginPath();
-    ctx.rect(0, 0, canvas.width, canvas.height);
+    ctx.rect(0, 0, logicalW, logicalH);
     if (sel && sel.w > 0 && sel.h > 0) {
       ctx.rect(sel.x, sel.y, sel.w, sel.h);
     }
     ctx.fill("evenodd");
 
-    // Top paper hint banner
+    // Top paper hint banner (y=58 safely clears macOS menu bar & MacBook camera notch)
     if (mode === "idle" && cursorInside) {
       const hint = "拖拽框选区域 · 方向键 1px 微调 · 滚轮调放大倍率 · Esc / 右键取消";
-      ctx.font = "13px 'Microsoft YaHei UI', sans-serif";
+      ctx.font = "13px 'Microsoft YaHei UI', 'PingFang SC', sans-serif";
       const tw = ctx.measureText(hint).width + 36;
       const th = 34;
-      const hx = Math.round((canvas.width - tw) / 2);
-      const hy = 20;
+      const hx = Math.round((logicalW - tw) / 2);
+      const hy = 58;
       ctx.fillStyle = "rgba(30, 26, 20, 0.2)";
       ctx.fillRect(hx + 3, hy + 5, tw, th);
       ctx.fillStyle = "rgba(253, 252, 250, 0.96)";
@@ -339,16 +349,16 @@ export async function renderSelectorView(root: HTMLElement, monitorId: number): 
   });
 
   window.addEventListener("mousemove", (e) => {
-    const x = Math.max(0, Math.min(canvas.width - 1, e.clientX));
-    const y = Math.max(0, Math.min(canvas.height - 1, e.clientY));
+    const x = Math.max(0, Math.min(logicalW - 1, e.clientX));
+    const y = Math.max(0, Math.min(logicalH - 1, e.clientY));
     cursor = { x, y };
     cursorInside = true;
 
     if (mode === "drawing") {
       sel = normalizeRect(dragStart.x, dragStart.y, x, y);
     } else if (mode === "moving" && sel) {
-      sel.x = Math.max(0, Math.min(canvas.width - sel.w, x - moveOffset.x));
-      sel.y = Math.max(0, Math.min(canvas.height - sel.h, y - moveOffset.y));
+      sel.x = Math.max(0, Math.min(logicalW - sel.w, x - moveOffset.x));
+      sel.y = Math.max(0, Math.min(logicalH - sel.h, y - moveOffset.y));
     } else if (mode === "resizing" && sel && activeHandle) {
       let left = sel.x;
       let top = sel.y;
@@ -401,8 +411,8 @@ export async function renderSelectorView(root: HTMLElement, monitorId: number): 
           sel.w = Math.max(MIN_SEL, sel.w + dx);
           sel.h = Math.max(MIN_SEL, sel.h + dy);
         } else {
-          sel.x = Math.max(0, Math.min(canvas.width - sel.w, sel.x + dx));
-          sel.y = Math.max(0, Math.min(canvas.height - sel.h, sel.y + dy));
+          sel.x = Math.max(0, Math.min(logicalW - sel.w, sel.x + dx));
+          sel.y = Math.max(0, Math.min(logicalH - sel.h, sel.y + dy));
         }
         positionToolbar();
         render();

@@ -97,7 +97,7 @@ pub fn capture_all_monitor_snapshots() -> Result<Vec<MonitorSnapshot>, String> {
     let mut snapshots = Vec::with_capacity(monitors.len());
     for mon in monitors {
         let img = mon.capture_image().map_err(|e| format!("截屏失败: {e}"))?;
-        let data_url = encode_rgba_data_url(&img, None, Some(92))?;
+        let data_url = encode_rgba_data_url(&img, None, Some(96))?;
         snapshots.push(MonitorSnapshot {
             monitor_id: mon.id().map_err(|e| e.to_string())?,
             name: mon.name().unwrap_or_else(|_| "Display".to_string()),
