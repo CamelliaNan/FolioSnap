@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>长文稿滚动演示页 · 素拓测试专用</title>
+  <style>
+    :root {
+      --bg: #efece6;
+      --paper: #fdfcfa;
+      --ink: #1e1d1b;
+      --muted: #5e5a53;
+      --line: #e2dcd2;
+      --navy: #243b55;
+      --green: #2d6a4f;
+      --red: #b83b3b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif;
+      line-height: 1.85;
+    }
+    /* Sticky top bar to test FolioSnap's automatic Sticky Bar exclusion */
+    .sticky-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(36, 59, 85, 0.96);
+      color: #fdfcfa;
+      padding: 10px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid #1a2c42;
+      font-size: 13px;
+    }
+    .sticky-header.unpinned { position: static; }
+    .sticky-header button {
+      background: rgba(253, 252, 250, 0.14);
+      color: #fdfcfa;
+      border: 1px solid rgba(253, 252, 250, 0.35);
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .sticky-header button:hover { background: rgba(253, 252, 250, 0.25); }
+
+    .article {
+      max-width: 780px;
+      margin: 26px auto 64px auto;
+      background: var(--paper);
+      border: 1px solid #ccc5b9;
+      box-shadow: 0 6px 22px rgba(35, 30, 24, 0.1);
+      padding: 44px 52px;
+    }
+    .badge {
+      display: inline-block;
+      background: var(--red);
+      color: #fdfcfa;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      letter-spacing: 0.8px;
+      margin-bottom: 12px;
+    }
+    h1 { font-size: 30px; line-height: 1.3; margin-bottom: 12px; }
+    .meta { font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); padding-bottom: 16px; margin-bottom: 28px; }
+    h2 {
+      font-size: 20px;
+      color: var(--navy);
+      margin: 34px 0 14px 0;
+      padding-left: 12px;
+      border-left: 4px solid var(--navy);
+    }
+    p { font-size: 15px; margin-bottom: 16px; color: #2b2926; }
+    .callout {
+      background: #f6f4ef;
+      border: 1px solid var(--line);
+      border-left: 4px solid var(--green);
+      padding: 14px 18px;
+      margin: 22px 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    table { width: 100%; border-collapse: collapse; margin: 22px 0; font-size: 13.5px; }
+    th, td { border: 1px solid var(--line); padding: 9px 12px; text-align: left; }
+    th { background: #f0ede6; color: var(--navy); }
+    td.mono { font-family: Consolas, monospace; font-weight: 600; }
+    .num-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+      margin: 18px 0 24px 0;
+    }
+    .num-cell {
+      background: #f6f4ef;
+      border: 1px solid var(--line);
+      padding: 10px 8px;
+      text-align: center;
+      font-family: Consolas, monospace;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--navy);
+    }
+    .num-cell span { display: block; font-size: 10px; color: var(--muted); font-weight: 400; margin-bottom: 2px; }
+    .end-mark {
+      margin-top: 40px;
+      padding-top: 18px;
+      border-top: 1px dashed #ccc5b9;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <header class="sticky-header" id="sticky-bar">
+    <span><b>长文稿滚动演示页</b> · 含吸顶导航栏（用于测试素拓 Sticky Bar 自动剥离与无缝拼接）</span>
+    <button id="btn-toggle-sticky">切换：吸顶已开启</button>
+  </header>
+
+  <main class="article">
+    <span class="badge">SCROLL STITCH DEMO · PUBLIC DOMAIN</span>
+    <h1>纸张标准、古典历法与数字序列参考手册</h1>
+    <div class="meta">无版权公开百科资料 · 专用于测试「素拓 · FolioSnap」的手动边滚边拼、自动代滚拼接与智能空白行分页 PDF</div>
+
+    <h2>一、国际纸张尺寸标准（ISO 216）</h2>
+    <p>日常生活中最常见的 A4 纸张源自 1922 年德国工业标准 DIN 476，后成为国际标准 ISO 216。这一系列纸张最精妙的设计在于：每一张纸的长宽比均严格等于 <b>√2 : 1（约 1.4142 : 1）</b>。</p>
+    <p>当我们将任意一张 A 系列纸张沿长边对折裁剪为两半时，得到的两张新纸依然严格保持 √2 : 1 的纵横比例，几乎不产生任何边角料浪费。这种几何自相似性也使文档在不同尺寸之间缩放排版时无需重新调整版心比例。</p>
+
+    <table>
+      <thead><tr><th>型号</th><th>尺寸（毫米）</th><th>面积（平方米）</th><th>300 DPI 像素参考</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">A0</td><td class="mono">841 × 1189 mm</td><td class="mono">1.000 m²</td><td class="mono">9933 × 14043 px</td></tr>
+        <tr><td class="mono">A1</td><td class="mono">594 × 841 mm</td><td class="mono">0.500 m²</td><td class="mono">7016 × 9933 px</td></tr>
+        <tr><td class="mono">A2</td><td class="mono">420 × 594 mm</td><td class="mono">0.250 m²</td><td class="mono">4961 × 7016 px</td></tr>
+        <tr><td class="mono">A3</td><td class="mono">297 × 420 mm</td><td class="mono">0.125 m²</td><td class="mono">3508 × 4961 px</td></tr>
+        <tr><td class="mono">A4</td><td class="mono">210 × 297 mm</td><td class="mono">0.0625 m²</td><td class="mono">2480 × 3508 px</td></tr>
+        <tr><td class="mono">A5</td><td class="mono">148 × 210 mm</td><td class="mono">0.03125 m²</td><td class="mono">1748 × 2480 px</td></tr>
+      </tbody>
+    </table>
+
+    <h2>二、二十四节气公开名录（太阳黄经对照）</h2>
+    <p>二十四节气依据太阳在黄道上的周年视运动划分，每前进 15° 为一个节气，全年共 360°，准确反映季节、物候与气候的周期变化。以下按春季至冬季顺序完整列出，方便检验长列表滚动拼接是否出现错行或重影。</p>
+
+    <table>
+      <thead><tr><th>序号</th><th>节气</th><th>太阳黄经</th><th>公历参考日期</th><th>季节</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">01</td><td>立春</td><td class="mono">315°</td><td>2月3–5日</td><td>春</td></tr>
+        <tr><td class="mono">02</td><td>雨水</td><td class="mono">330°</td><td>2月18–20日</td><td>春</td></tr>
+        <tr><td class="mono">03</td><td>惊蛰</td><td class="mono">345°</td><td>3月5–7日</td><td>春</td></tr>
+        <tr><td class="mono">04</td><td>春分</td><td class="mono">0°</td><td>3月20–22日</td><td>春</td></tr>
+        <tr><td class="mono">05</td><td>清明</td><td class="mono">15°</td><td>4月4–6日</td><td>春</td></tr>
+        <tr><td class="mono">06</td><td>谷雨</td><td class="mono">30°</td><td>4月19–21日</td><td>春</td></tr>
+        <tr><td class="mono">07</td><td>立夏</td><td class="mono">45°</td><td>5月5–7日</td><td>夏</td></tr>
+        <tr><td class="mono">08</td><td>小满</td><td class="mono">60°</td><td>5月20–22日</td><td>夏</td></tr>
+        <tr><td class="mono">09</td><td>芒种</td><td class="mono">75°</td><td>6月5–7日</td><td>夏</td></tr>
+        <tr><td class="mono">10</td><td>夏至</td><td class="mono">90°</td><td>6月21–22日</td><td>夏</td></tr>
+        <tr><td class="mono">11</td><td>小暑</td><td class="mono">105°</td><td>7月6–8日</td><td>夏</td></tr>
+        <tr><td class="mono">12</td><td>大暑</td><td class="mono">120°</td><td>7月22–24日</td><td>夏</td></tr>
+        <tr><td class="mono">13</td><td>立秋</td><td class="mono">135°</td><td>8月7–9日</td><td>秋</td></tr>
+        <tr><td class="mono">14</td><td>处暑</td><td class="mono">150°</td><td>8月22–24日</td><td>秋</td></tr>
+        <tr><td class="mono">15</td><td>白露</td><td class="mono">165°</td><td>9月7–9日</td><td>秋</td></tr>
+        <tr><td class="mono">16</td><td>秋分</td><td class="mono">180°</td><td>9月22–24日</td><td>秋</td></tr>
+        <tr><td class="mono">17</td><td>寒露</td><td class="mono">195°</td><td>10月8–9日</td><td>秋</td></tr>
+        <tr><td class="mono">18</td><td>霜降</td><td class="mono">210°</td><td>10月23–24日</td><td>秋</td></tr>
+        <tr><td class="mono">19</td><td>立冬</td><td class="mono">225°</td><td>11月7–8日</td><td>冬</td></tr>
+        <tr><td class="mono">20</td><td>小雪</td><td class="mono">240°</td><td>11月22–23日</td><td>冬</td></tr>
+        <tr><td class="mono">21</td><td>大雪</td><td class="mono">255°</td><td>12月6–8日</td><td>冬</td></tr>
+        <tr><td class="mono">22</td><td>冬至</td><td class="mono">270°</td><td>12月21–23日</td><td>冬</td></tr>
+        <tr><td class="mono">23</td><td>小寒</td><td class="mono">285°</td><td>1月5–7日</td><td>冬</td></tr>
+        <tr><td class="mono">24</td><td>大寒</td><td class="mono">300°</td><td>1月20–21日</td><td>冬</td></tr>
+      </tbody>
+    </table>
+
+    <h2>三、前 20 项斐波那契数卡片阵列</h2>
+    <p>下方卡片阵列包含清晰的编号与数值，适合在拼接完成后快速肉眼核对：是否存在缺号、重复或接缝错位。</p>
+    <div class="num-grid" id="fib-grid"></div>
+
+    <h2>四、公有领域散文节选与智能分页测试</h2>
+    <p>《兰亭集序》（晋 · 王羲之）节选：永和九年，岁在癸丑，暮春之初，会于会稽山阴之兰亭，修禊事也。群贤毕至，少长咸集。此地有崇山峻岭，茂林修竹，又有清流激湍，映带左右，引以为流觞曲水，列坐其次。</p>
+    <div class="callout">
+      提示：使用「素拓」的「智能分页导出 PDF」功能时，算法会自动在各段落留白处寻找最干净的水平切缝，确保每一行汉字完整保留在同一页中，不会被拦腰截断。
+    </div>
+    <p>虽无丝竹管弦之盛，一觞一咏，亦足以畅叙幽情。是日也，天朗气清，惠风和畅。仰观宇宙之大，俯察品类之盛，所以游目骋怀，足以极视听之娱，信可乐也。</p>
+    <p>夫人之相与，俯仰一世。或取诸怀抱，悟言一室之内；或因寄所托，放浪形骸之外。虽趣舍万殊，静躁不同，当其欣于所遇，暂得于己，快然自足，不知老之将至。</p>
+
+    <h2>五、化学元素周期表前 20 号元素速览</h2>
+    <table>
+      <thead><tr><th>原子序数</th><th>符号</th><th>中文名</th><th>英文名</th><th>相对原子质量</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">01</td><td class="mono">H</td><td>氢</td><td>Hydrogen</td><td class="mono">1.008</td></tr>
+        <tr><td class="mono">02</td><td class="mono">He</td><td>氦</td><td>Helium</td><td class="mono">4.0026</td></tr>
+        <tr><td class="mono">03</td><td class="mono">Li</td><td>锂</td><td>Lithium</td><td class="mono">6.94</td></tr>
+        <tr><td class="mono">04</td><td class="mono">Be</td><td>铍</td><td>Beryllium</td><td class="mono">9.0122</td></tr>
+        <tr><td class="mono">05</td><td class="mono">B</td><td>硼</td><td>Boron</td><td class="mono">10.81</td></tr>
+        <tr><td class="mono">06</td><td class="mono">C</td><td>碳</td><td>Carbon</td><td class="mono">12.011</td></tr>
+        <tr><td class="mono">07</td><td class="mono">N</td><td>氮</td><td>Nitrogen</td><td class="mono">14.007</td></tr>
+        <tr><td class="mono">08</td><td class="mono">O</td><td>氧</td><td>Oxygen</td><td class="mono">15.999</td></tr>
+        <tr><td class="mono">09</td><td class="mono">F</td><td>氟</td><td>Fluorine</td><td class="mono">18.998</td></tr>
+        <tr><td class="mono">10</td><td class="mono">Ne</td><td>氖</td><td>Neon</td><td class="mono">20.180</td></tr>
+        <tr><td class="mono">11</td><td class="mono">Na</td><td>钠</td><td>Sodium</td><td class="mono">22.990</td></tr>
+        <tr><td class="mono">12</td><td class="mono">Mg</td><td>镁</td><td>Magnesium</td><td class="mono">24.305</td></tr>
+        <tr><td class="mono">13</td><td class="mono">Al</td><td>铝</td><td>Aluminium</td><td class="mono">26.982</td></tr>
+        <tr><td class="mono">14</td><td class="mono">Si</td><td>硅</td><td>Silicon</td><td class="mono">28.085</td></tr>
+        <tr><td class="mono">15</td><td class="mono">P</td><td>磷</td><td>Phosphorus</td><td class="mono">30.974</td></tr>
+        <tr><td class="mono">16</td><td class="mono">S</td><td>硫</td><td>Sulfur</td><td class="mono">32.06</td></tr>
+        <tr><td class="mono">17</td><td class="mono">Cl</td><td>氯</td><td>Chlorine</td><td class="mono">35.45</td></tr>
+        <tr><td class="mono">18</td><td class="mono">Ar</td><td>氩</td><td>Argon</td><td class="mono">39.948</td></tr>
+        <tr><td class="mono">19</td><td class="mono">K</td><td>钾</td><td>Potassium</td><td class="mono">39.098</td></tr>
+        <tr><td class="mono">20</td><td class="mono">Ca</td><td>钙</td><td>Calcium</td><td class="mono">40.078</td></tr>
+      </tbody>
+    </table>
+
+    <div class="end-mark">—— 全文完（自动代滚模式到达此处后会自动检测触底并弹出长图复核窗口）——</div>
+  </main>
+
+  <script>
+    const grid = document.getElementById("fib-grid");
+    let a = 1, b = 1;
+    for (let i = 1; i <= 20; i++) {
+      const cell = document.createElement("div");
+      cell.className = "num-cell";
+      cell.innerHTML = `<span>F(${i})</span>${a}`;
+      grid.appendChild(cell);
+      [a, b] = [b, a + b];
+    }
+
+    const bar = document.getElementById("sticky-bar");
+    const btn = document.getElementById("btn-toggle-sticky");
+    btn.onclick = () => {
+      const off = bar.classList.toggle("unpinned");
+      btn.textContent = off ? "切换：吸顶已关闭" : "切换：吸顶已开启";
+    };
+  </script>
+</body>
+</html>
