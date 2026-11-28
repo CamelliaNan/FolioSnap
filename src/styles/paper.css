@@ -818,3 +818,49 @@ input::placeholder {
   padding: 4px 8px;
   font-size: 11px;
 }
+
+/* macOS pre-flight permission banner */
+.perm-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  background: #fdf8ee;
+  border: 1px solid #e5cfa3;
+  border-left: 3px solid var(--accent-amber);
+  border-radius: 2px;
+  font-size: 12px;
+  color: #6b4e16;
+}
+
+.perm-banner.show {
+  display: flex;
+}
+
+.perm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 11px;
+  background: var(--paper-bg);
+  border: 1px solid var(--border-hairline);
+  border-radius: 2px;
+}
+
+.perm-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 2px;
+}
+
+.perm-badge.ok {
+  background: #e6f2ec;
+  color: var(--accent-green);
+}
+
+.perm-badge.missing {
+  background: #fbeaea;
+  color: var(--accent-red);
+}

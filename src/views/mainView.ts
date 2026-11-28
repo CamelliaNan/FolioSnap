@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { LogicalSize, getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { CaptureConfig, HistoryRecord } from "../types";
+import type { CaptureConfig, HistoryRecord, PermissionStatus } from "../types";
 
 const ICON_SETTINGS = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>`;
 const ICON_MINIMIZE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="8" x2="13" y2="8"/></svg>`;
@@ -132,6 +132,14 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
             </div>
           </div>
 
+          <div class="perm-banner" id="perm-banner">
+            <span>macOS 需要先授权「屏幕录制」权限才可框选截取</span>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              <button class="btn btn-xs btn-ink" id="btn-open-perm-modal">前往授权</button>
+              <button class="btn btn-xs" id="btn-recheck-perm">重新检测</button>
+            </div>
+          </div>
+
           <button class="btn-primary-cta" id="btn-start">框选监视区域</button>
 
           <div class="footer-row">
@@ -183,6 +191,44 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
               <div class="history-list" id="history-list"></div>
               <div class="desc-note" style="margin:0;">
                 仅显示本地仍可访问的记录；移除或改名仅修改记录列表，不会影响磁盘中的原图文件。
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- macOS Permission Pre-Flight Modal -->
+        <div class="modal-backdrop" id="modal-perm">
+          <div class="modal-card">
+            <div class="modal-head">
+              <span class="modal-title">macOS 截取权限前置校验</span>
+              <button class="win-btn close" id="btn-close-perm" title="关闭">${ICON_CLOSE}</button>
+            </div>
+            <div class="modal-body">
+              <div class="desc-note" style="margin:0;">
+                在 macOS 上必须先获得「屏幕录制」授权才能开始框选截取（勾选后若系统提示重启应用，重新打开一次即可生效）。
+              </div>
+              <div class="perm-row">
+                <div>
+                  <div style="font-weight:700;font-size:12.5px;">屏幕录制（必需）</div>
+                  <div style="font-size:11px;color:var(--ink-muted);">用于截取选区画面与实时放大镜</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="perm-badge missing" id="badge-screen">未授权</span>
+                  <button class="btn btn-xs btn-ink" id="btn-grant-screen">前往授权</button>
+                </div>
+              </div>
+              <div class="perm-row">
+                <div>
+                  <div style="font-weight:700;font-size:12.5px;">辅助功能（自动代滚 / 全局快捷键）</div>
+                  <div style="font-size:11px;color:var(--ink-muted);">翻页与手动滚动可不开启，自动代滚需开启</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="perm-badge missing" id="badge-acc">未授权</span>
+                  <button class="btn btn-xs" id="btn-grant-acc">打开设置</button>
+                </div>
+              </div>
+              <div class="form-row" style="justify-content:flex-end;margin-top:4px;">
+                <button class="btn btn-green" id="btn-perm-verify">我已授权，重新检测</button>
               </div>
             </div>
           </div>
@@ -361,11 +407,65 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     schedulePersistConfig();
   };
 
+  // --- macOS Pre-Flight Permission Gate ---
+  const permBanner = $("perm-banner");
+  const modalPerm = $("modal-perm");
+  const badgeScreen = $("badge-screen");
+  const badgeAcc = $("badge-acc");
+  let permState: PermissionStatus = { isMacos: false, screenRecording: true, accessibility: true };
+
+  const syncPermUI = (p: PermissionStatus) => {
+    permState = p;
+    const needScreen = p.isMacos && !p.screenRecording;
+    permBanner.classList.toggle("show", needScreen);
+    badgeScreen.textContent = p.screenRecording ? "已授权" : "未授权";
+    badgeScreen.className = `perm-badge ${p.screenRecording ? "ok" : "missing"}`;
+    badgeAcc.textContent = p.accessibility ? "已授权" : "未授权";
+    badgeAcc.className = `perm-badge ${p.accessibility ? "ok" : "missing"}`;
+    void fitWindowHeight();
+  };
+
+  const refreshPermissions = async (): Promise<PermissionStatus> => {
+    const p = await invoke<PermissionStatus>("check_macos_permissions");
+    syncPermUI(p);
+    return p;
+  };
+
+  $("btn-open-perm-modal").onclick = () => {
+    void refreshPermissions();
+    modalPerm.classList.add("open");
+  };
+  $("btn-recheck-perm").onclick = () => void refreshPermissions();
+  $("btn-close-perm").onclick = () => modalPerm.classList.remove("open");
+  $("btn-grant-screen").onclick = async () => {
+    const p = await invoke<PermissionStatus>("request_screen_recording_permission");
+    syncPermUI(p);
+  };
+  $("btn-grant-acc").onclick = () => void invoke("open_macos_accessibility_settings");
+  $("btn-perm-verify").onclick = async () => {
+    const p = await refreshPermissions();
+    if (p.screenRecording) {
+      modalPerm.classList.remove("open");
+    } else {
+      alert("尚未检测到「屏幕录制」授权。勾选后如果 macOS 提示“退出并重新打开”，请重启素拓一次即可生效。");
+    }
+  };
+
   const triggerSelect = async () => {
+    const p = await refreshPermissions();
+    if (p.isMacos && !p.screenRecording) {
+      modalPerm.classList.add("open");
+      return;
+    }
     try {
       await invoke("start_region_selection", { config: collectConfig() });
     } catch (err) {
-      alert(`启动框选失败：${String(err)}`);
+      const msg = String(err);
+      if (msg.includes("MACOS_SCREEN_PERMISSION_REQUIRED")) {
+        modalPerm.classList.add("open");
+      } else {
+        alert(`启动框选失败：${msg}`);
+      }
     }
   };
   $("btn-start").onclick = triggerSelect;
@@ -549,6 +649,7 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
   await listen("history-updated", () => void refreshHistoryButton());
 
   hydrateFromConfig(cfg);
+  await refreshPermissions();
   await refreshHistoryButton();
   await fitWindowHeight();
 }

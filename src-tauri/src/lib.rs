@@ -1,6 +1,7 @@
 pub mod capture;
 pub mod config;
 pub mod detector;
+pub mod macos_utils;
 pub mod pdf_export;
 pub mod stitcher;
 pub mod storage;
@@ -10,6 +11,10 @@ use crate::capture::{
     MonitorSnapshot,
 };
 use crate::config::{default_output_dir, CaptureConfig, CaptureMode, CaptureRegion};
+use crate::macos_utils::{
+    check_permissions, configure_fullscreen_overlay, open_accessibility_settings,
+    request_screen_recording, PermissionStatus,
+};
 use crate::pdf_export::{write_images_to_pdf, write_rgba_pages_to_pdf};
 use crate::stitcher::smart_split_image;
 use crate::storage::{
@@ -268,6 +273,22 @@ async fn open_history_review(
 }
 
 #[tauri::command]
+fn check_macos_permissions() -> PermissionStatus {
+    check_permissions()
+}
+
+#[tauri::command]
+fn request_screen_recording_permission() -> PermissionStatus {
+    let _ = request_screen_recording();
+    check_permissions()
+}
+
+#[tauri::command]
+fn open_macos_accessibility_settings() {
+    open_accessibility_settings();
+}
+
+#[tauri::command]
 fn get_default_output_dir() -> String {
     default_output_dir().to_string_lossy().to_string()
 }
@@ -326,6 +347,12 @@ async fn start_region_selection(
     state: State<'_, AppState>,
     config: CaptureConfig,
 ) -> Result<(), String> {
+    // Hard pre-flight check on macOS: require Screen Recording permission BEFORE hiding main or opening selector
+    let perms = check_permissions();
+    if perms.is_macos && !perms.screen_recording {
+        return Err("MACOS_SCREEN_PERMISSION_REQUIRED".into());
+    }
+
     {
         let mut persisted = state.persisted.lock().unwrap();
         let enabled = persisted.config.select_shortcut_enabled;
@@ -338,6 +365,10 @@ async fn start_region_selection(
 
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.hide();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     }
     std::thread::sleep(std::time::Duration::from_millis(160));
 
@@ -383,6 +414,8 @@ async fn start_region_selection(
             })?;
 
         let _ = win.set_visible_on_all_workspaces(true);
+        // Float above Full-Screen App Spaces & macOS menu bar (NSScreenSaverWindowLevel = 1000)
+        configure_fullscreen_overlay(&win, 1000);
         let _ = win.set_position(PhysicalPosition::new(snap.x, snap.y));
         let _ = win.set_size(PhysicalSize::new(snap.width, snap.height));
         let _ = win.show();
@@ -403,6 +436,10 @@ fn close_all_selectors(app: &AppHandle) {
 #[tauri::command]
 fn cancel_selection(app: AppHandle) {
     close_all_selectors(&app);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.show();
         let _ = main_win.set_focus();
@@ -465,6 +502,7 @@ async fn confirm_region(
     .map_err(|e| e.to_string())?;
     let _ = border_win.set_ignore_cursor_events(true);
     let _ = border_win.set_visible_on_all_workspaces(true);
+    configure_fullscreen_overlay(&border_win, 101);
 
     let mode_q = match cfg.capture_mode {
         CaptureMode::Page => "page",
@@ -487,6 +525,7 @@ async fn confirm_region(
         .build()
         .map_err(|e| e.to_string())?;
     let _ = minibar.set_visible_on_all_workspaces(true);
+    configure_fullscreen_overlay(&minibar, 101);
 
     let aspect = (region.height.max(1) as f64) / (region.width.max(1) as f64);
     *state.last_region_aspect.lock().unwrap() = aspect;
@@ -610,6 +649,11 @@ async fn finish_monitoring(
     }
 
     *state.last_review.lock().unwrap() = Some(payload.clone());
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
 
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.show();
@@ -738,6 +782,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.set_visible_on_all_workspaces(true);
+                configure_fullscreen_overlay(&main_win, 3);
             }
 
             let gs = app.global_shortcut();
@@ -769,6 +814,9 @@ pub fn run() {
             remove_history_record,
             clear_history_records,
             open_history_review,
+            check_macos_permissions,
+            request_screen_recording_permission,
+            open_macos_accessibility_settings,
             get_default_output_dir,
             get_monitor_snapshot,
             get_review_payload,

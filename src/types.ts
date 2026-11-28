@@ -99,3 +99,9 @@ export interface MonitorStatusEvent {
   text: string;
   color: string;
 }
+
+export interface PermissionStatus {
+  isMacos: boolean;
+  screenRecording: boolean;
+  accessibility: boolean;
+}
