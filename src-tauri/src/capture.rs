@@ -507,7 +507,7 @@ pub fn spawn_page_worker(
             AssistPhase::Disabled
         };
         let mut recorder: Option<TurnActionRecorder> = None;
-        let mut pending_learned: Option<TurnAction> = None;
+        let mut last_change_at: Option<Instant> = None;
         let mut next_replay_at: Option<Instant> = None;
         let mut awaiting_turn_effect = false;
         let mut no_change_retries = 0u32;
@@ -570,13 +570,12 @@ pub fn spawn_page_worker(
                 if let Ok(rgba) = grab_region_with_cache(&region, &mut cached_mon) {
                     let dec = sm.process_frame(&rgba, now_s);
 
-                    // Snapshot the triggering input action at the exact moment Slide #2 transition starts
-                    if matches!(assist_phase, AssistPhase::Learning)
-                        && dec.state == MonitorState::WaitingStable
-                        && pending_learned.is_none()
-                    {
-                        if let Some(ref rec) = recorder {
-                            pending_learned = rec.snapshot_recent(Duration::from_millis(2200));
+                    // Track the moment the visual slide transition is occurring (do NOT lock early on a focus click!)
+                    if matches!(assist_phase, AssistPhase::Learning) {
+                        if dec.state == MonitorState::WaitingStable {
+                            last_change_at = Some(Instant::now());
+                        } else if dec.state == MonitorState::Idle {
+                            last_change_at = None;
                         }
                     }
 
@@ -585,20 +584,21 @@ pub fn spawn_page_worker(
                         match assist_phase {
                             AssistPhase::WaitingFirstSlide if cnt >= 1 => {
                                 recorder = Some(TurnActionRecorder::start(minibar_ignore_rect));
+                                last_change_at = None;
                                 assist_phase = AssistPhase::Learning;
                                 emit_status("请手动翻至第 2 页（正在学习翻页动作...）", "#2B5B84");
                             }
                             AssistPhase::Learning if cnt >= 2 => {
-                                if pending_learned.is_none() {
-                                    if let Some(ref rec) = recorder {
-                                        pending_learned = rec.snapshot_recent(Duration::from_millis(2500));
-                                    }
-                                }
+                                // Reverse-chronologically read the single action immediately preceding the slide change!
+                                let cutoff = last_change_at.unwrap_or_else(Instant::now);
+                                let learned = recorder
+                                    .as_ref()
+                                    .and_then(|rec| rec.select_trigger_action(cutoff, Duration::from_millis(3000)));
                                 // Immediately stop global input hook once Slide #2 is captured!
                                 if let Some(mut rec) = recorder.take() {
                                     rec.stop();
                                 }
-                                if let Some(act) = pending_learned.take() {
+                                if let Some(act) = learned {
                                     let label = act.display_label();
                                     assist_phase = AssistPhase::Replaying(act);
                                     no_change_retries = 0;

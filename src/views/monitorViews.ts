@@ -22,59 +22,87 @@ export async function renderBorderView(root: HTMLElement): Promise<void> {
   });
 }
 
-export async function renderMiniBarView(root: HTMLElement, mode: "page" | "scroll"): Promise<void> {
+export async function renderMiniBarView(
+  root: HTMLElement,
+  mode: "page" | "scroll",
+  layout: "h" | "v" | "mini" = "h",
+): Promise<void> {
   const isPage = mode === "page";
-  root.innerHTML = `
-    <div class="minibar-wrap">
-      <div class="minibar-card" data-tauri-drag-region>
-        <div class="status-col" data-tauri-drag-region>
-          <div class="status-top" data-tauri-drag-region>
-            <div class="status-dot" id="dot"></div>
-            <span class="count-badge" id="count-badge">${isPage ? "已截 0 张" : "总高 0 px"}</span>
-          </div>
-          <div class="status-text" id="status-text">${isPage ? "监控中，等待画面变化" : "滚动拼接监控中..."}</div>
+  const isMini = layout === "mini";
+  const isVertical = layout === "v";
+
+  if (isMini) {
+    root.innerHTML = `
+      <div class="minibar-wrap layout-mini">
+        <div class="minibar-card layout-mini" data-tauri-drag-region>
+          <div class="status-dot" id="dot"></div>
+          <span class="count-badge" id="count-badge">${isPage ? "0 张" : "0 px"}</span>
+          <button class="btn btn-red mini-finish-btn" id="btn-finish">结束</button>
         </div>
-        <div class="thumb-box" id="thumb-box">暂无</div>
-        <button class="btn" id="btn-pause">暂停 (F8)</button>
-        ${isPage ? `<button class="btn btn-ink" id="btn-snap">补截 (F7)</button>` : ""}
-        <button class="btn btn-red" id="btn-finish">${isPage ? "完成截取 (F9)" : "完成拼接 (F9)"}</button>
       </div>
-    </div>
-  `;
+    `;
+  } else {
+    root.innerHTML = `
+      <div class="minibar-wrap ${isVertical ? "layout-v" : ""}">
+        <div class="minibar-card ${isVertical ? "layout-v" : ""}" data-tauri-drag-region>
+          <div class="status-col" data-tauri-drag-region>
+            <div class="status-top" data-tauri-drag-region>
+              <div class="status-dot" id="dot"></div>
+              <span class="count-badge" id="count-badge">${isPage ? "已截 0 张" : "总高 0 px"}</span>
+            </div>
+            <div class="status-text" id="status-text">${isPage ? "监控中，等待画面变化" : "滚动拼接监控中..."}</div>
+          </div>
+          <div class="thumb-box" id="thumb-box">暂无</div>
+          <button class="btn" id="btn-pause">暂停 (F8)</button>
+          ${isPage ? `<button class="btn btn-ink" id="btn-snap">补截 (F7)</button>` : ""}
+          <button class="btn btn-red" id="btn-finish">${isPage ? "完成截取 (F9)" : "完成拼接 (F9)"}</button>
+        </div>
+      </div>
+    `;
+  }
 
   const dot = document.getElementById("dot") as HTMLDivElement;
   const badge = document.getElementById("count-badge") as HTMLSpanElement;
-  const statusText = document.getElementById("status-text") as HTMLDivElement;
-  const thumbBox = document.getElementById("thumb-box") as HTMLDivElement;
-  const btnPause = document.getElementById("btn-pause") as HTMLButtonElement;
+  const statusText = document.getElementById("status-text") as HTMLDivElement | null;
+  const thumbBox = document.getElementById("thumb-box") as HTMLDivElement | null;
+  const btnPause = document.getElementById("btn-pause") as HTMLButtonElement | null;
 
   const togglePause = async () => {
     const paused = await invoke<boolean>("toggle_pause");
-    btnPause.textContent = paused ? "继续 (F8)" : "暂停 (F8)";
+    if (btnPause) {
+      btnPause.textContent = paused ? "继续 (F8)" : "暂停 (F8)";
+    }
   };
 
-  btnPause.onclick = () => void togglePause();
+  if (btnPause) {
+    btnPause.onclick = () => void togglePause();
+  }
   const btnSnap = document.getElementById("btn-snap");
   if (btnSnap) {
     btnSnap.onclick = () => void invoke("request_manual_snap");
   }
   document.getElementById("btn-finish")!.onclick = () => void invoke("finish_monitoring");
 
+  const formatCount = (count: number) => (isMini ? `${count} 张` : `已截 ${count} 张`);
+  const formatScroll = (h: number, segs: number) =>
+    isMini ? `${h} px` : `${h} px · ${segs} 段`;
+
   await listen<MonitorStatusEvent>("monitor-status", (ev) => {
-    statusText.textContent = ev.payload.text;
+    if (statusText) statusText.textContent = ev.payload.text;
     dot.style.background = ev.payload.color;
+    dot.title = ev.payload.text;
   });
 
   await listen<SlideCapturedEvent>("slide-captured", (ev) => {
-    badge.textContent = `已截 ${ev.payload.count} 张`;
-    if (ev.payload.thumbDataUrl) {
+    badge.textContent = formatCount(ev.payload.count);
+    if (thumbBox && ev.payload.thumbDataUrl) {
       thumbBox.innerHTML = `<img src="${ev.payload.thumbDataUrl}" />`;
     }
   });
 
   await listen<ScrollStitchedEvent>("scroll-stitched", (ev) => {
-    badge.textContent = `${ev.payload.totalHeight} px · ${ev.payload.stitchCount} 段`;
-    if (ev.payload.thumbDataUrl) {
+    badge.textContent = formatScroll(ev.payload.totalHeight, ev.payload.stitchCount);
+    if (thumbBox && ev.payload.thumbDataUrl) {
       thumbBox.innerHTML = `<img src="${ev.payload.thumbDataUrl}" />`;
     }
   });
@@ -97,16 +125,17 @@ export async function renderMiniBarView(root: HTMLElement, mode: "page" | "scrol
         thumbDataUrl: string;
       } | null>("get_monitor_live_state");
       if (live) {
-        statusText.textContent = live.statusText;
+        if (statusText) statusText.textContent = live.statusText;
         dot.style.background = live.statusColor;
+        dot.title = live.statusText;
         if (live.isScroll) {
           if (live.stitchCount > 0) {
-            badge.textContent = `${live.totalHeight} px · ${live.stitchCount} 段`;
+            badge.textContent = formatScroll(live.totalHeight, live.stitchCount);
           }
         } else if (live.count > 0) {
-          badge.textContent = `已截 ${live.count} 张`;
+          badge.textContent = formatCount(live.count);
         }
-        if (live.thumbDataUrl) {
+        if (thumbBox && live.thumbDataUrl) {
           thumbBox.innerHTML = `<img src="${live.thumbDataUrl}" />`;
         }
       }

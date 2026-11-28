@@ -1,6 +1,7 @@
 //! Cross-platform assisted page-turn recorder (only active between Slide #1 and Slide #2)
 //! and native action replayer (Windows SendInput / macOS CoreGraphics).
 
+use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -62,11 +63,11 @@ pub struct StampedAction {
     pub at: Instant,
 }
 
-/// Shared state holding ONLY the single most recent qualifying user action during the
-/// brief Slide #1 -> Slide #2 learning window. Never persisted to disk.
+/// Shared state holding a tiny chronological ring buffer of recent qualifying actions
+/// ONLY during the brief Slide #1 -> Slide #2 learning window. Never persisted to disk.
 #[derive(Default)]
 struct SharedRecorder {
-    last_action: Mutex<Option<StampedAction>>,
+    recent_actions: Mutex<VecDeque<StampedAction>>,
     /// Optional bounding box of our own minibar (x, y, w, h) in the same coordinate space
     /// as the hook so clicks on FolioSnap's own buttons are never learned as page-turn actions.
     ignore_rect: Option<(i32, i32, i32, i32)>,
@@ -82,22 +83,47 @@ impl SharedRecorder {
     }
 
     fn record(&self, action: TurnAction) {
-        let mut guard = self.last_action.lock().unwrap();
-        *guard = Some(StampedAction {
-            action,
-            at: Instant::now(),
-        });
+        self.record_at(action, Instant::now());
     }
 
-    fn take_recent(&self, max_age: Duration) -> Option<TurnAction> {
-        let guard = self.last_action.lock().unwrap();
-        guard.as_ref().and_then(|sa| {
-            if sa.at.elapsed() <= max_age {
-                Some(sa.action.clone())
-            } else {
-                None
+    fn record_at(&self, action: TurnAction, at: Instant) {
+        let mut guard = self.recent_actions.lock().unwrap();
+        if guard.len() >= 16 {
+            guard.pop_front();
+        }
+        guard.push_back(StampedAction { action, at });
+    }
+
+    /// Walk recorded actions in REVERSE chronological order from `cutoff` (the moment Slide #2
+    /// started changing) backwards up to `max_age` to find the single action that actually
+    /// triggered the page turn — ignoring earlier window-focus clicks before a keyboard press.
+    fn select_trigger_action(&self, cutoff: Instant, max_age: Duration) -> Option<TurnAction> {
+        let guard = self.recent_actions.lock().unwrap();
+        let mut fallback: Option<TurnAction> = None;
+
+        for sa in guard.iter().rev() {
+            // Skip any stray input that occurred *after* the visual change already started
+            if sa.at > cutoff + Duration::from_millis(80) {
+                continue;
             }
-        })
+            let age = cutoff.saturating_duration_since(sa.at);
+            if age > max_age {
+                break;
+            }
+            // The very last action right before the slide change wins immediately!
+            // If the user clicked PPT to focus and then pressed Down/Right/Space/Wheel,
+            // reverse order hits the key/wheel press FIRST and ignores the earlier focus click.
+            return Some(sa.action.clone());
+        }
+
+        // Fallback: if cutoff was slightly earlier than the event timestamp, pick the newest within max_age
+        for sa in guard.iter().rev() {
+            if sa.at.elapsed() <= max_age {
+                fallback = Some(sa.action.clone());
+                break;
+            }
+        }
+        fallback
     }
 }
 
@@ -114,7 +140,7 @@ pub struct TurnActionRecorder {
 impl TurnActionRecorder {
     pub fn start(ignore_rect: Option<(i32, i32, i32, i32)>) -> Self {
         let shared = Arc::new(SharedRecorder {
-            last_action: Mutex::new(None),
+            recent_actions: Mutex::new(VecDeque::with_capacity(16)),
             ignore_rect,
         });
         let stopped = Arc::new(AtomicBool::new(false));
@@ -163,9 +189,9 @@ impl TurnActionRecorder {
         }
     }
 
-    /// Snapshot the most recent user action within `max_age` (called right when Slide #2 transition starts).
-    pub fn snapshot_recent(&self, max_age: Duration) -> Option<TurnAction> {
-        self.shared.take_recent(max_age)
+    /// Reverse-chronologically pick the single action right before `cutoff` that triggered Slide #2.
+    pub fn select_trigger_action(&self, cutoff: Instant, max_age: Duration) -> Option<TurnAction> {
+        self.shared.select_trigger_action(cutoff, max_age)
     }
 
     /// Immediately tear down the global input hook so zero further key/mouse events are observed.
@@ -190,7 +216,7 @@ impl TurnActionRecorder {
         if let Some(h) = self.join_handle.take() {
             let _ = h.join();
         }
-        *self.shared.last_action.lock().unwrap() = None;
+        self.shared.recent_actions.lock().unwrap().clear();
     }
 }
 
@@ -1028,22 +1054,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_turn_action_labels_and_ignore_rect() {
-        let k = TurnAction::KeyPress {
-            code: 0x27,
-            scan: 0,
-            label: "→".into(),
+    fn test_turn_action_labels_and_reverse_order_selection() {
+        let click_focus = TurnAction::MouseClick {
+            x: 500,
+            y: 400,
+            right: false,
         };
-        assert_eq!(k.display_label(), "按键 [→]");
+        let key_down = TurnAction::KeyPress {
+            code: 0x28,
+            scan: 0,
+            label: "↓".into(),
+        };
+        assert_eq!(key_down.display_label(), "按键 [↓]");
 
         let shared = SharedRecorder {
-            last_action: Mutex::new(None),
+            recent_actions: Mutex::new(VecDeque::new()),
             ignore_rect: Some((100, 200, 640, 88)),
         };
         assert!(shared.is_ignored_point(150, 240));
         assert!(!shared.is_ignored_point(50, 240));
 
-        shared.record(k.clone());
-        assert_eq!(shared.take_recent(Duration::from_secs(2)), Some(k));
+        // User clicks PPT window to focus, then presses Down Arrow to flip slide:
+        // reverse-order lookup from cutoff must pick the Down Arrow, NOT the focus click!
+        let t0 = Instant::now();
+        shared.record_at(click_focus, t0);
+        shared.record_at(key_down.clone(), t0 + Duration::from_millis(350));
+        let cutoff = t0 + Duration::from_millis(420);
+        assert_eq!(
+            shared.select_trigger_action(cutoff, Duration::from_secs(3)),
+            Some(key_down)
+        );
     }
 }

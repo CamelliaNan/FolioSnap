@@ -26,7 +26,9 @@ async function bootstrap() {
       break;
     case "minibar": {
       const mode = params.get("mode") === "scroll" ? "scroll" : "page";
-      await renderMiniBarView(root, mode);
+      const rawLayout = params.get("layout");
+      const layout = rawLayout === "v" || rawLayout === "mini" ? rawLayout : "h";
+      await renderMiniBarView(root, mode, layout);
       break;
     }
     case "review":

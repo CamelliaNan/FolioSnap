@@ -480,6 +480,61 @@ input::placeholder {
   object-fit: contain;
 }
 
+/* Vertical sidebar minibar when horizontal top/bottom has no free room */
+.minibar-wrap.layout-v {
+  padding: 8px 10px 12px 10px;
+}
+
+.minibar-card.layout-v {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px;
+}
+
+.minibar-card.layout-v .status-col {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  margin-right: 0;
+}
+
+.minibar-card.layout-v .thumb-box {
+  width: 100%;
+  height: 76px;
+  margin-right: 0;
+}
+
+.minibar-card.layout-v .btn {
+  width: 100%;
+  text-align: center;
+  padding: 6px 8px;
+}
+
+/* Ultra-compact pill when entire screen is covered by selection */
+.minibar-wrap.layout-mini {
+  padding: 4px 6px 8px 6px;
+}
+
+.minibar-card.layout-mini {
+  padding: 5px 10px;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.minibar-card.layout-mini .count-badge {
+  font-size: 12px;
+  padding: 2px 7px;
+  white-space: nowrap;
+}
+
+.mini-finish-btn {
+  padding: 4px 10px !important;
+  font-size: 11.5px !important;
+  white-space: nowrap;
+}
+
 /* Click-through Monitor Border */
 .monitor-border {
   width: 100%;

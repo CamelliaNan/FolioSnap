@@ -607,28 +607,68 @@ async fn confirm_region(
         CaptureMode::Page => "page",
         CaptureMode::Scroll => "scroll",
     };
-    let bar_url = format!("index.html?view=minibar&mode={mode_q}");
-    let bar_w = if cfg.capture_mode == CaptureMode::Page { 640.0 } else { 540.0 };
-    let bar_h = 88.0;
 
     let (mon_x, mon_y, mon_w, mon_h) = if let Some(ref s) = mon_snap_opt {
         (s.logical_x, s.logical_y, s.logical_w, s.logical_h)
     } else {
         (0.0, 0.0, 1440.0, 900.0)
     };
-    let bar_x = region
-        .logical_x
-        .max(mon_x + 12.0)
-        .min((mon_x + mon_w - bar_w - 12.0).max(mon_x + 12.0));
-    let below_y = region.logical_y + region.logical_h + 10.0;
-    let above_y = region.logical_y - bar_h - 10.0;
-    let bar_y = if below_y + bar_h <= mon_y + mon_h - 12.0 {
-        below_y
-    } else if above_y >= mon_y + 44.0 {
-        above_y
+
+    // Smart non-overlapping placement:
+    // 1. Horizontal below/above selection if space permits (never overlapping selection)
+    // 2. Vertical right/left of selection if top & bottom are tight
+    // 3. Ultra-compact pill (dot + count + finish only, no thumbnail) if no free margin exists
+    let h_w = if cfg.capture_mode == CaptureMode::Page { 640.0 } else { 540.0 };
+    let h_h = 88.0;
+    let v_w = 172.0;
+    let v_h = if cfg.capture_mode == CaptureMode::Page { 296.0 } else { 252.0 };
+    let mini_w = 216.0;
+    let mini_h = 52.0;
+
+    let margin = 12.0;
+    let gap = 10.0;
+    #[cfg(target_os = "macos")]
+    let top_safe = 44.0;
+    #[cfg(not(target_os = "macos"))]
+    let top_safe = 12.0;
+
+    let space_bottom = (mon_y + mon_h - margin) - (region.logical_y + region.logical_h + gap);
+    let space_top = (region.logical_y - gap) - (mon_y + top_safe);
+    let space_right = (mon_x + mon_w - margin) - (region.logical_x + region.logical_w + gap);
+    let space_left = (region.logical_x - gap) - (mon_x + margin);
+
+    let (layout_q, bar_w, bar_h, bar_x, bar_y) = if space_bottom >= h_h && mon_w >= h_w + margin * 2.0 {
+        let bx = region
+            .logical_x
+            .max(mon_x + margin)
+            .min((mon_x + mon_w - h_w - margin).max(mon_x + margin));
+        ("h", h_w, h_h, bx, region.logical_y + region.logical_h + gap)
+    } else if space_top >= h_h && mon_w >= h_w + margin * 2.0 {
+        let bx = region
+            .logical_x
+            .max(mon_x + margin)
+            .min((mon_x + mon_w - h_w - margin).max(mon_x + margin));
+        ("h", h_w, h_h, bx, region.logical_y - gap - h_h)
+    } else if space_right >= v_w && mon_h >= v_h + top_safe + margin {
+        let by = region
+            .logical_y
+            .max(mon_y + top_safe)
+            .min((mon_y + mon_h - v_h - margin).max(mon_y + top_safe));
+        ("v", v_w, v_h, region.logical_x + region.logical_w + gap, by)
+    } else if space_left >= v_w && mon_h >= v_h + top_safe + margin {
+        let by = region
+            .logical_y
+            .max(mon_y + top_safe)
+            .min((mon_y + mon_h - v_h - margin).max(mon_y + top_safe));
+        ("v", v_w, v_h, region.logical_x - gap - v_w, by)
     } else {
-        mon_y + mon_h - bar_h - 32.0
+        // No free space outside selection: shrink to ultra-compact pill in bottom-right corner
+        let bx = (mon_x + mon_w - mini_w - 16.0).max(mon_x + margin);
+        let by = (mon_y + mon_h - mini_h - 20.0).max(mon_y + top_safe);
+        ("mini", mini_w, mini_h, bx, by)
     };
+
+    let bar_url = format!("index.html?view=minibar&mode={mode_q}&layout={layout_q}");
 
     let minibar = WebviewWindowBuilder::new(&app, "minibar", WebviewUrl::App(bar_url.into()))
         .title("FolioSnap Monitor")
@@ -655,23 +695,10 @@ async fn confirm_region(
     #[cfg(not(target_os = "macos"))]
     if let Some(ref s) = mon_snap_opt {
         let sc = s.scale_factor as f64;
+        let px = s.x + ((bar_x - s.logical_x) * sc).round() as i32;
+        let py = s.y + ((bar_y - s.logical_y) * sc).round() as i32;
         let bar_pw = (bar_w * sc).round() as i32;
         let bar_ph = (bar_h * sc).round() as i32;
-        let reg_px = s.x + (region.rel_x as i32);
-        let reg_py = s.y + (region.rel_y as i32);
-        let reg_pb = reg_py + (region.height as i32);
-        let mon_r = s.x + (s.width as i32);
-        let mon_b = s.y + (s.height as i32);
-        let margin = (12.0 * sc).round() as i32;
-
-        let px = reg_px.max(s.x + margin).min((mon_r - bar_pw - margin).max(s.x + margin));
-        let py = if reg_pb + margin + bar_ph <= mon_b - margin {
-            reg_pb + margin
-        } else if reg_py - margin - bar_ph >= s.y + margin {
-            reg_py - margin - bar_ph
-        } else {
-            mon_b - bar_ph - (32.0 * sc).round() as i32
-        };
         let _ = minibar.set_position(PhysicalPosition::new(px, py));
         let _ = minibar.set_size(PhysicalSize::new(bar_pw as u32, bar_ph as u32));
         minibar_ignore_rect = Some((px, py, bar_pw, bar_ph));
