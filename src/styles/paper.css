@@ -488,28 +488,66 @@ input::placeholder {
 .minibar-card.layout-v {
   flex-direction: column;
   align-items: stretch;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   padding: 10px;
+  overflow: hidden;
 }
 
 .minibar-card.layout-v .status-col {
   width: 100%;
   min-width: 0;
   max-width: none;
+  height: 44px;
+  min-height: 44px;
+  max-height: 44px;
   margin-right: 0;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.minibar-card.layout-v .status-top {
+  height: 22px;
+  min-height: 22px;
+  max-height: 22px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.minibar-card.layout-v .count-badge {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.minibar-card.layout-v .status-text {
+  height: 18px;
+  min-height: 18px;
+  max-height: 18px;
+  line-height: 18px;
+  flex-shrink: 0;
 }
 
 .minibar-card.layout-v .thumb-box {
   width: 100%;
   height: 76px;
+  min-height: 76px;
+  max-height: 76px;
   margin-right: 0;
+  flex-shrink: 0;
 }
 
 .minibar-card.layout-v .btn {
   width: 100%;
-  text-align: center;
-  padding: 6px 8px;
+  height: 30px;
+  min-height: 30px;
+  max-height: 30px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Ultra-compact pill when entire screen is covered by selection */
@@ -520,19 +558,42 @@ input::placeholder {
 .minibar-card.layout-mini {
   padding: 5px 10px;
   gap: 8px;
-  justify-content: space-between;
+  align-items: center;
+  justify-content: flex-start;
+  overflow: hidden;
+}
+
+.minibar-card.layout-mini .status-dot {
+  flex-shrink: 0;
 }
 
 .minibar-card.layout-mini .count-badge {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  line-height: 20px;
+  text-align: center;
   font-size: 12px;
-  padding: 2px 7px;
+  padding: 1px 6px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mini-finish-btn {
-  padding: 4px 10px !important;
+  width: 56px;
+  min-width: 56px;
+  max-width: 56px;
+  height: 26px;
+  min-height: 26px;
+  max-height: 26px;
+  padding: 0 !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font-size: 11.5px !important;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Click-through Monitor Border */
