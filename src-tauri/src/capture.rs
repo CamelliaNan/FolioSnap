@@ -2,9 +2,11 @@
 
 use crate::config::{CaptureConfig, CaptureRegion, ScrollSubmode};
 use crate::detector::{FrameMonitorStateMachine, MonitorState};
+#[cfg(target_os = "macos")]
 use crate::macos_utils;
 use crate::stitcher::{ScrollStitcher, StitchStatus};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+#[cfg(not(target_os = "macos"))]
 use enigo::{Axis, Coordinate, Enigo, Mouse, Settings};
 use image::{codecs::jpeg::JpegEncoder, codecs::png::PngEncoder, imageops, ImageEncoder, RgbaImage};
 use serde::Serialize;
@@ -445,6 +447,7 @@ pub fn spawn_scroll_worker(
                     }
                 }
 
+                #[cfg(not(target_os = "macos"))]
                 let mut enigo_opt = Enigo::new(&Settings::default()).ok();
                 let mut no_move = 0u32;
                 let max_no_move = config.scroll_bottom_stop_retries.max(2);

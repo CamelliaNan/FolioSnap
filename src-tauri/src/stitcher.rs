@@ -90,27 +90,6 @@ fn detect_sticky_bars(prev: &[f32], curr: &[f32], w: usize, h: usize) -> (usize,
     (sticky_top, sticky_bottom)
 }
 
-fn patch_std(buf: &[f32], w: usize, y0: usize, sh: usize) -> f32 {
-    let n = (w * sh).max(1) as f32;
-    let mut sum = 0.0f32;
-    for y in y0..(y0 + sh) {
-        let off = y * w;
-        for x in 0..w {
-            sum += buf[off + x];
-        }
-    }
-    let mean = sum / n;
-    let mut var = 0.0f32;
-    for y in y0..(y0 + sh) {
-        let off = y * w;
-        for x in 0..w {
-            let d = buf[off + x] - mean;
-            var += d * d;
-        }
-    }
-    (var / n).sqrt()
-}
-
 /// Compute mean absolute difference over the FULL overlapping region for a given downward shift `dy`.
 /// Verifying across the entire overlap (not just a thin strip) eliminates false locks on
 /// repetitive long tables with identical row borders and column grids.
@@ -155,61 +134,37 @@ pub fn find_vertical_shift(
     curr_body: &[f32],
     w: usize,
     h: usize,
-    strip_height: usize,
+    _strip_height: usize,
 ) -> (usize, f64) {
     if h < 48 || w == 0 {
         return (0, 1.0);
     }
-    // Use a tall anchor strip (~30% of viewport, up to 140px) to span multiple table rows
-    let sh = strip_height.max(110).min((h / 3).max(24));
-    let margin = (h / 24).min(8);
 
-    let candidates_y = [
-        h.saturating_sub(sh + margin),
-        ((h as f32 * 0.62) as usize).saturating_sub(sh / 2),
-        ((h as f32 * 0.42) as usize).saturating_sub(sh / 2),
-    ];
-    let mut orig_y = candidates_y[0].min(h - sh);
-    for &cy in &candidates_y {
-        let cy = cy.min(h - sh);
-        if patch_std(prev_body, w, cy, sh) >= 4.0 {
-            orig_y = cy;
-            break;
-        }
+    // Require at least 20% viewport overlap (minimum 32px) so tiny edge slivers never false-match.
+    let min_overlap = (h / 5).max(32).min(h - 1);
+    let max_shift = h.saturating_sub(min_overlap);
+    if max_shift == 0 {
+        return (0, 1.0);
     }
 
-    // 1. Coarse strip search (step 4px) collecting ALL candidate shifts
-    let step = 4usize;
-    let mut coarse: Vec<(usize, f32)> = Vec::with_capacity(orig_y / step + 2);
-    let mut y = 0usize;
-    while y <= orig_y {
-        let mut sum = 0.0f32;
-        let mut cnt = 0u32;
-        let mut dy_i = 0usize;
-        while dy_i < sh {
-            let p_off = (orig_y + dy_i) * w;
-            let c_off = (y + dy_i) * w;
-            let mut x = 0usize;
-            while x < w {
-                sum += (prev_body[p_off + x] - curr_body[c_off + x]).abs();
-                cnt += 1;
-                x += 4;
-            }
-            dy_i += 2;
-        }
-        let err = sum / (cnt.max(1) as f32);
-        let shift = orig_y - y;
-        coarse.push((shift, err));
-        y += step;
+    // 1. Exhaustive 1px-step coarse full-overlap scan across ALL valid shifts.
+    // Scanning every 1px shift guarantees we NEVER straddle 1px-2px horizontal table borders,
+    // while adaptive x/y strides keep this pass under ~2ms even on Retina displays.
+    let coarse_x_step = (w / 56).max(4);
+    let coarse_y_step = (h / 44).max(4);
+    let mut coarse: Vec<(usize, f64)> = Vec::with_capacity(max_shift + 1);
+    for dy in 0..=max_shift {
+        let mae = full_overlap_mae(prev_body, curr_body, w, h, dy, coarse_y_step, coarse_x_step);
+        coarse.push((dy, mae));
     }
 
-    // Sort by strip error and pick up to 8 well-separated candidate shifts (including local minima)
+    // Pick up to 10 well-separated candidate shifts with lowest coarse full-overlap MAE
     coarse.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-    let mut top_shifts: Vec<usize> = Vec::with_capacity(8);
+    let mut top_shifts: Vec<usize> = Vec::with_capacity(10);
     for (shift, _) in coarse {
-        if top_shifts.iter().all(|&s| s.abs_diff(shift) >= 12) {
+        if top_shifts.iter().all(|&s| s.abs_diff(shift) >= 8) {
             top_shifts.push(shift);
-            if top_shifts.len() >= 8 {
+            if top_shifts.len() >= 10 {
                 break;
             }
         }
@@ -218,27 +173,30 @@ pub fn find_vertical_shift(
         return (0, 1.0);
     }
 
-    // 2. Verify each candidate shift over the ENTIRE overlapping region!
-    // This completely prevents off-by-N-row errors on repetitive tables.
+    // 2. Dense full-overlap verification on all top candidates to distinguish subtle
+    // per-row cell text differences in repetitive long tables.
+    let dense_x_step = (w / 180).max(2);
+    let dense_y_step = (h / 180).max(2);
     let mut best_shift = top_shifts[0];
-    let mut best_full_mae = f64::MAX;
+    let mut best_dense_mae = f64::MAX;
     for &cand_shift in &top_shifts {
-        let mae = full_overlap_mae(prev_body, curr_body, w, h, cand_shift, 4, 4);
-        if mae < best_full_mae {
-            best_full_mae = mae;
+        let mae = full_overlap_mae(prev_body, curr_body, w, h, cand_shift, dense_y_step, dense_x_step);
+        if mae < best_dense_mae {
+            best_dense_mae = mae;
             best_shift = cand_shift;
         }
     }
 
-    // 3. Fine 1px refinement around best_shift using dense full-overlap verification
-    let max_shift = h.saturating_sub(24);
-    let fine_start = best_shift.saturating_sub(step + 2);
-    let fine_end = (best_shift + step + 2).min(max_shift);
+    // 3. Exact 1px neighborhood refinement around best_shift
+    let fine_x_step = (w / 260).max(1);
+    let fine_y_step = (h / 260).max(1);
+    let fine_start = best_shift.saturating_sub(3);
+    let fine_end = (best_shift + 3).min(max_shift);
     let mut refined_shift = best_shift;
     let mut refined_mae = f64::MAX;
 
     for s in fine_start..=fine_end {
-        let mae = full_overlap_mae(prev_body, curr_body, w, h, s, 2, 2);
+        let mae = full_overlap_mae(prev_body, curr_body, w, h, s, fine_y_step, fine_x_step);
         if mae < refined_mae {
             refined_mae = mae;
             refined_shift = s;
