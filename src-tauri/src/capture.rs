@@ -464,7 +464,6 @@ pub fn spawn_scroll_worker(
 
                     #[cfg(target_os = "macos")]
                     {
-                        let _ = &enigo_opt;
                         let mx = region.logical_x + region.logical_w / 2.0;
                         let my = region.logical_y + region.logical_h / 2.0;
                         macos_utils::scroll_down_at(mx, my, config.scroll_auto_step_notches);
