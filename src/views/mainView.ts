@@ -679,15 +679,56 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
           alert(`打开文件夹失败：${String(err)}`);
         }
       };
-      (row.querySelector(".act-rename") as HTMLButtonElement).onclick = async () => {
-        const nextTitle = window.prompt("修改记录名称（仅修改记录列表，不改本地文件夹名）：", rec.title);
-        if (nextTitle && nextTitle.trim()) {
-          const updated = await invoke<HistoryBuckets>("rename_history_record", {
-            id: rec.id,
-            title: nextTitle.trim(),
-          });
-          renderHistoryItems(updated);
-        }
+      (row.querySelector(".act-rename") as HTMLButtonElement).onclick = () => {
+        const nameSpan = row.querySelector(".history-name") as HTMLElement;
+        if (!nameSpan || row.querySelector(".inline-rename-input")) return;
+
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "inline-rename-input";
+        input.value = rec.title;
+        input.style.cssText =
+          "flex:1;min-width:0;padding:2px 6px;font-size:12px;height:24px;";
+
+        const mainArea = row.querySelector(".history-main") as HTMLElement;
+        const origClick = mainArea.onclick;
+        mainArea.onclick = null;
+        nameSpan.replaceWith(input);
+        input.focus();
+        input.select();
+
+        let done = false;
+        const commit = async (saveChange: boolean) => {
+          if (done) return;
+          done = true;
+          const nextTitle = input.value.trim();
+          if (saveChange && nextTitle && nextTitle !== rec.title) {
+            try {
+              const updated = await invoke<HistoryBuckets>("rename_history_record", {
+                id: rec.id,
+                title: nextTitle,
+              });
+              renderHistoryItems(updated);
+              return;
+            } catch (err) {
+              alert(`改名失败：${String(err)}`);
+            }
+          }
+          input.replaceWith(nameSpan);
+          mainArea.onclick = origClick;
+        };
+
+        input.addEventListener("keydown", (ev) => {
+          ev.stopPropagation();
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            void commit(true);
+          } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            void commit(false);
+          }
+        });
+        input.addEventListener("blur", () => void commit(true));
       };
       (row.querySelector(".act-toggle-hide") as HTMLButtonElement).onclick = async () => {
         const updated = await invoke<HistoryBuckets>("set_history_hidden", {

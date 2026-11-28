@@ -547,6 +547,11 @@ async fn confirm_region(
         session_dir = PathBuf::from(&cfg.output_dir).join(format!("{base_name}_{ts}"));
     }
 
+    // Place border & mini control bar with OS-exact coordinates:
+    // - macOS: logical points (matches AppKit)
+    // - Windows: physical pixels (100% accurate across mixed-DPI multi-monitor setups)
+    let mon_snap_opt = state.snapshots.lock().unwrap().get(&region.monitor_id).cloned();
+
     let pad = 4.0;
     let border_win = WebviewWindowBuilder::new(
         &app,
@@ -568,6 +573,17 @@ async fn confirm_region(
     let _ = border_win.set_visible_on_all_workspaces(true);
     configure_fullscreen_overlay(&border_win, 101);
 
+    #[cfg(not(target_os = "macos"))]
+    if let Some(ref s) = mon_snap_opt {
+        let pad_px = (4.0 * s.scale_factor).round() as i32;
+        let bx = s.x + (region.rel_x as i32) - pad_px;
+        let by = s.y + (region.rel_y as i32) - pad_px;
+        let bw = region.width + (pad_px as u32) * 2;
+        let bh = region.height + (pad_px as u32) * 2;
+        let _ = border_win.set_position(PhysicalPosition::new(bx, by));
+        let _ = border_win.set_size(PhysicalSize::new(bw, bh));
+    }
+
     let mode_q = match cfg.capture_mode {
         CaptureMode::Page => "page",
         CaptureMode::Scroll => "scroll",
@@ -576,14 +592,10 @@ async fn confirm_region(
     let bar_w = if cfg.capture_mode == CaptureMode::Page { 640.0 } else { 540.0 };
     let bar_h = 88.0;
 
-    // Place mini control bar intelligently inside the target monitor so it is NEVER off-screen on full-screen captures
-    let (mon_x, mon_y, mon_w, mon_h) = {
-        let snaps = state.snapshots.lock().unwrap();
-        if let Some(s) = snaps.get(&region.monitor_id) {
-            (s.logical_x, s.logical_y, s.logical_w, s.logical_h)
-        } else {
-            (0.0, 0.0, 1440.0, 900.0)
-        }
+    let (mon_x, mon_y, mon_w, mon_h) = if let Some(ref s) = mon_snap_opt {
+        (s.logical_x, s.logical_y, s.logical_w, s.logical_h)
+    } else {
+        (0.0, 0.0, 1440.0, 900.0)
     };
     let bar_x = region
         .logical_x
@@ -596,7 +608,6 @@ async fn confirm_region(
     } else if above_y >= mon_y + 44.0 {
         above_y
     } else {
-        // Full-screen or near-full-screen selection: float cleanly inside bottom-center
         mon_y + mon_h - bar_h - 32.0
     };
 
@@ -614,6 +625,30 @@ async fn confirm_region(
         .map_err(|e| e.to_string())?;
     let _ = minibar.set_visible_on_all_workspaces(true);
     configure_fullscreen_overlay(&minibar, 101);
+
+    #[cfg(not(target_os = "macos"))]
+    if let Some(ref s) = mon_snap_opt {
+        let sc = s.scale_factor as f64;
+        let bar_pw = (bar_w * sc).round() as i32;
+        let bar_ph = (bar_h * sc).round() as i32;
+        let reg_px = s.x + (region.rel_x as i32);
+        let reg_py = s.y + (region.rel_y as i32);
+        let reg_pb = reg_py + (region.height as i32);
+        let mon_r = s.x + (s.width as i32);
+        let mon_b = s.y + (s.height as i32);
+        let margin = (12.0 * sc).round() as i32;
+
+        let px = reg_px.max(s.x + margin).min((mon_r - bar_pw - margin).max(s.x + margin));
+        let py = if reg_pb + margin + bar_ph <= mon_b - margin {
+            reg_pb + margin
+        } else if reg_py - margin - bar_ph >= s.y + margin {
+            reg_py - margin - bar_ph
+        } else {
+            mon_b - bar_ph - (32.0 * sc).round() as i32
+        };
+        let _ = minibar.set_position(PhysicalPosition::new(px, py));
+        let _ = minibar.set_size(PhysicalSize::new(bar_pw as u32, bar_ph as u32));
+    }
 
     let aspect = (region.height.max(1) as f64) / (region.width.max(1) as f64);
     *state.last_region_aspect.lock().unwrap() = aspect;
