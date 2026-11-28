@@ -4,6 +4,7 @@ import { LogicalSize, getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm, open } from "@tauri-apps/plugin-dialog";
 import type { CaptureConfig, HistoryBuckets, HistoryRecord, PermissionStatus } from "../types";
 
+const ICON_BRAND = `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><defs><filter id="fs-brand-shadow" x="-25%" y="-25%" width="150%" height="165%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.1" flood-color="#3F3A32" flood-opacity="0.22"/></filter></defs><rect x="2.5" y="4.5" width="19" height="15" rx="1.8" fill="#FFFFFF" stroke="#CFC9BD" stroke-width="1.1" filter="url(#fs-brand-shadow)"/></svg>`;
 const ICON_SETTINGS = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>`;
 const ICON_MINIMIZE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="8" x2="13" y2="8"/></svg>`;
 const ICON_CLOSE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3.5" y1="3.5" x2="12.5" y2="12.5"/><line x1="12.5" y1="3.5" x2="3.5" y2="12.5"/></svg>`;
@@ -43,7 +44,7 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
       <div class="paper-shell">
         <div class="title-bar" data-tauri-drag-region>
           <div class="title-left" data-tauri-drag-region>
-            <div class="brand-seal">素</div>
+            <div class="brand-seal">${ICON_BRAND}</div>
             <span class="win-title">素拓</span>
             <span class="win-subtitle">FolioSnap · 注视截取与长卷拼接</span>
           </div>

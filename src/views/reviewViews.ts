@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm, save } from "@tauri-apps/plugin-dialog";
 import type { ReviewPayload } from "../types";
 
+const ICON_BRAND = `<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><defs><filter id="fs-brand-shadow-rev" x="-25%" y="-25%" width="150%" height="165%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.1" flood-color="#3F3A32" flood-opacity="0.22"/></filter></defs><rect x="2.5" y="4.5" width="19" height="15" rx="1.8" fill="#FFFFFF" stroke="#CFC9BD" stroke-width="1.1" filter="url(#fs-brand-shadow-rev)"/></svg>`;
 const ICON_MAXIMIZE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3" y="3" width="10" height="10" rx="0.5"/></svg>`;
 const ICON_CLOSE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3.5" y1="3.5" x2="12.5" y2="12.5"/><line x1="12.5" y1="3.5" x2="3.5" y2="12.5"/></svg>`;
 
@@ -31,7 +32,7 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
       <div class="paper-shell">
         <div class="title-bar" data-tauri-drag-region>
           <div class="title-left" data-tauri-drag-region>
-            <div class="brand-seal">素</div>
+            <div class="brand-seal">${ICON_BRAND}</div>
             <span class="win-title">素拓</span>
             <span class="win-subtitle">FolioSnap · 截取结果复核与导出</span>
           </div>
@@ -333,7 +334,7 @@ export async function renderScrollReviewView(root: HTMLElement): Promise<void> {
       <div class="paper-shell">
         <div class="title-bar" data-tauri-drag-region>
           <div class="title-left" data-tauri-drag-region>
-            <div class="brand-seal">素</div>
+            <div class="brand-seal">${ICON_BRAND}</div>
             <span class="win-title">素拓</span>
             <span class="win-subtitle">FolioSnap · 滚动长图复核与智能分页</span>
           </div>
