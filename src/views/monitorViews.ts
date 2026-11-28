@@ -82,6 +82,7 @@ export async function renderMiniBarView(root: HTMLElement, mode: "page" | "scrol
   await listen("hotkey-pause", () => void togglePause());
   await listen("hotkey-finish", () => void invoke("finish_monitoring"));
   await listen("scroll-auto-finished", () => void invoke("finish_monitoring"));
+  await listen("page-auto-finished", () => void invoke("finish_monitoring"));
 
   // Sync current state immediately (plus a quick 180ms follow-up) in case Frame 1 was captured during WebView mount
   const syncLiveState = async () => {

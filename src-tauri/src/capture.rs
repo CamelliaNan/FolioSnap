@@ -2,6 +2,7 @@
 
 use crate::config::{CaptureConfig, CaptureRegion, ScrollSubmode};
 use crate::detector::{FrameMonitorStateMachine, MonitorState};
+use crate::input_assist::{replay_turn_action, TurnAction, TurnActionRecorder};
 #[cfg(target_os = "macos")]
 use crate::macos_utils;
 use crate::stitcher::{ScrollStitcher, StitchStatus};
@@ -436,6 +437,7 @@ pub fn spawn_page_worker(
     region: CaptureRegion,
     session_dir: PathBuf,
     config: CaptureConfig,
+    minibar_ignore_rect: Option<(i32, i32, i32, i32)>,
 ) -> ActiveSession {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let paused_flag = Arc::new(AtomicBool::new(false));
@@ -491,9 +493,30 @@ pub fn spawn_page_worker(
             }
         };
 
+        enum AssistPhase {
+            Disabled,
+            WaitingFirstSlide,
+            Learning,
+            Replaying(TurnAction),
+            Stopped,
+        }
+
+        let mut assist_phase = if config.enable_assist_turn {
+            AssistPhase::WaitingFirstSlide
+        } else {
+            AssistPhase::Disabled
+        };
+        let mut recorder: Option<TurnActionRecorder> = None;
+        let mut pending_learned: Option<TurnAction> = None;
+        let mut next_replay_at: Option<Instant> = None;
+        let mut awaiting_turn_effect = false;
+        let mut no_change_retries = 0u32;
+        let assist_interval = Duration::from_millis(config.assist_turn_interval_ms.max(350));
+        let assist_max_retries = config.assist_turn_stop_retries.max(2);
+
         emit_status("监控中，等待画面变化", "#2D6A4F");
 
-        let enqueue_slide = |rgba: RgbaImage| {
+        let enqueue_slide = |rgba: RgbaImage| -> usize {
             let (p, cnt) = {
                 let mut guard = paths_c.lock().unwrap();
                 let idx = guard.len() + 1;
@@ -521,6 +544,7 @@ pub fn spawn_page_worker(
                     thumb_data_url: thumb,
                 },
             );
+            cnt
         };
 
         while !stop_c.load(Ordering::Relaxed) {
@@ -533,26 +557,142 @@ pub fn spawn_page_worker(
             if do_manual {
                 if let Ok(rgba) = grab_region_with_cache(&region, &mut cached_mon) {
                     sm.register_manual_capture(&rgba);
-                    enqueue_slide(rgba);
-                    emit_status("已手动补截一张", "#2B5B84");
+                    let cnt = enqueue_slide(rgba);
+                    if cnt == 1 && matches!(assist_phase, AssistPhase::WaitingFirstSlide) {
+                        recorder = Some(TurnActionRecorder::start(minibar_ignore_rect));
+                        assist_phase = AssistPhase::Learning;
+                        emit_status("请手动翻至第 2 页（正在学习翻页动作...）", "#2B5B84");
+                    } else {
+                        emit_status("已手动补截一张", "#2B5B84");
+                    }
                 }
             } else if !is_paused {
                 if let Ok(rgba) = grab_region_with_cache(&region, &mut cached_mon) {
                     let dec = sm.process_frame(&rgba, now_s);
+
+                    // Snapshot the triggering input action at the exact moment Slide #2 transition starts
+                    if matches!(assist_phase, AssistPhase::Learning)
+                        && dec.state == MonitorState::WaitingStable
+                        && pending_learned.is_none()
+                    {
+                        if let Some(ref rec) = recorder {
+                            pending_learned = rec.snapshot_recent(Duration::from_millis(2200));
+                        }
+                    }
+
                     if dec.should_save {
-                        enqueue_slide(rgba);
-                        emit_status("监控中，等待画面变化", "#2D6A4F");
+                        let cnt = enqueue_slide(rgba);
+                        match assist_phase {
+                            AssistPhase::WaitingFirstSlide if cnt >= 1 => {
+                                recorder = Some(TurnActionRecorder::start(minibar_ignore_rect));
+                                assist_phase = AssistPhase::Learning;
+                                emit_status("请手动翻至第 2 页（正在学习翻页动作...）", "#2B5B84");
+                            }
+                            AssistPhase::Learning if cnt >= 2 => {
+                                if pending_learned.is_none() {
+                                    if let Some(ref rec) = recorder {
+                                        pending_learned = rec.snapshot_recent(Duration::from_millis(2500));
+                                    }
+                                }
+                                // Immediately stop global input hook once Slide #2 is captured!
+                                if let Some(mut rec) = recorder.take() {
+                                    rec.stop();
+                                }
+                                if let Some(act) = pending_learned.take() {
+                                    let label = act.display_label();
+                                    assist_phase = AssistPhase::Replaying(act);
+                                    no_change_retries = 0;
+                                    awaiting_turn_effect = false;
+                                    next_replay_at = Some(Instant::now() + assist_interval);
+                                    emit_status(
+                                        &format!("辅助翻页中：{label}（F8 暂停 / F9 结束）"),
+                                        "#2D6A4F",
+                                    );
+                                } else {
+                                    assist_phase = AssistPhase::Stopped;
+                                    emit_status("未识别到翻页键鼠动作，已切换为手动监控", "#B7791F");
+                                }
+                            }
+                            AssistPhase::Replaying(ref act) => {
+                                no_change_retries = 0;
+                                awaiting_turn_effect = false;
+                                next_replay_at = Some(Instant::now() + assist_interval);
+                                emit_status(
+                                    &format!("辅助翻页中：{}（F8 暂停 / F9 结束）", act.display_label()),
+                                    "#2D6A4F",
+                                );
+                            }
+                            _ => {
+                                emit_status("监控中，等待画面变化", "#2D6A4F");
+                            }
+                        }
+                    } else if dec.state == MonitorState::Duplicate
+                        && matches!(assist_phase, AssistPhase::Replaying(_))
+                    {
+                        assist_phase = AssistPhase::Stopped;
+                        emit_status("检测到重复页面，辅助翻页已自动结束", "#6B4E9B");
+                        let _ = app.emit("page-auto-finished", "duplicate");
+                        break;
                     } else {
-                        let color = match dec.state {
-                            MonitorState::WaitingStable => "#B7791F",
-                            MonitorState::WhiteScreen => "#8A847A",
-                            MonitorState::Duplicate => "#6B4E9B",
-                            MonitorState::Idle => "#2D6A4F",
-                        };
-                        emit_status(dec.reason, color);
+                        match &assist_phase {
+                            AssistPhase::Learning => {
+                                if dec.state == MonitorState::WaitingStable {
+                                    emit_status("检测到翻页，正在锁定动作并等待稳定...", "#B7791F");
+                                } else {
+                                    emit_status("请手动翻至第 2 页（正在学习翻页动作...）", "#2B5B84");
+                                }
+                            }
+                            AssistPhase::Replaying(act) => {
+                                if dec.state == MonitorState::Idle {
+                                    if let Some(due) = next_replay_at {
+                                        if Instant::now() >= due {
+                                            if awaiting_turn_effect {
+                                                no_change_retries += 1;
+                                                if no_change_retries >= assist_max_retries {
+                                                    assist_phase = AssistPhase::Stopped;
+                                                    emit_status("已到达尾页，辅助翻页已自动结束", "#2B5B84");
+                                                    let _ = app.emit("page-auto-finished", "end");
+                                                    break;
+                                                }
+                                                emit_status(
+                                                    &format!(
+                                                        "画面未变化（{}/{}），继续尝试翻页...",
+                                                        no_change_retries, assist_max_retries
+                                                    ),
+                                                    "#B7791F",
+                                                );
+                                            }
+                                            replay_turn_action(act);
+                                            awaiting_turn_effect = true;
+                                            next_replay_at = Some(Instant::now() + assist_interval);
+                                        }
+                                    }
+                                } else {
+                                    let color = match dec.state {
+                                        MonitorState::WaitingStable => "#B7791F",
+                                        MonitorState::WhiteScreen => "#8A847A",
+                                        MonitorState::Duplicate => "#6B4E9B",
+                                        MonitorState::Idle => "#2D6A4F",
+                                    };
+                                    emit_status(dec.reason, color);
+                                }
+                            }
+                            _ => {
+                                let color = match dec.state {
+                                    MonitorState::WaitingStable => "#B7791F",
+                                    MonitorState::WhiteScreen => "#8A847A",
+                                    MonitorState::Duplicate => "#6B4E9B",
+                                    MonitorState::Idle => "#2D6A4F",
+                                };
+                                emit_status(dec.reason, color);
+                            }
+                        }
                     }
                 }
             } else {
+                if matches!(assist_phase, AssistPhase::Replaying(_)) {
+                    next_replay_at = Some(Instant::now() + assist_interval);
+                }
                 emit_status("已暂停监控", "#8A847A");
             }
 
@@ -565,6 +705,9 @@ pub fn spawn_page_worker(
             }
         }
 
+        if let Some(mut rec) = recorder.take() {
+            rec.stop();
+        }
         drop(save_tx);
         let _ = saver_handle.join();
     });

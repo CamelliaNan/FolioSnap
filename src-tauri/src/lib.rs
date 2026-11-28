@@ -1,6 +1,7 @@
 pub mod capture;
 pub mod config;
 pub mod detector;
+pub mod input_assist;
 pub mod macos_utils;
 pub mod pdf_export;
 pub mod stitcher;
@@ -405,16 +406,16 @@ async fn start_region_selection(
         return Ok(());
     }
 
-    // Hard pre-flight check on macOS: require Screen Recording (and Accessibility for Auto-Scroll) BEFORE hiding main
+    // Hard pre-flight check on macOS: require Screen Recording (and Accessibility for Auto-Scroll / Assisted Turn)
     let perms = check_permissions();
     if perms.is_macos {
         if !perms.screen_recording {
             return Err("MACOS_SCREEN_PERMISSION_REQUIRED".into());
         }
-        if config.capture_mode == CaptureMode::Scroll
-            && config.scroll_submode == ScrollSubmode::Auto
-            && !perms.accessibility
-        {
+        let needs_accessibility = (config.capture_mode == CaptureMode::Scroll
+            && config.scroll_submode == ScrollSubmode::Auto)
+            || (config.capture_mode == CaptureMode::Page && config.enable_assist_turn);
+        if needs_accessibility && !perms.accessibility {
             return Err("MACOS_ACCESSIBILITY_PERMISSION_REQUIRED".into());
         }
     }
@@ -644,6 +645,13 @@ async fn confirm_region(
     let _ = minibar.set_visible_on_all_workspaces(true);
     configure_fullscreen_overlay(&minibar, 101);
 
+    let mut minibar_ignore_rect: Option<(i32, i32, i32, i32)> = Some((
+        bar_x.round() as i32,
+        bar_y.round() as i32,
+        bar_w.round() as i32,
+        bar_h.round() as i32,
+    ));
+
     #[cfg(not(target_os = "macos"))]
     if let Some(ref s) = mon_snap_opt {
         let sc = s.scale_factor as f64;
@@ -666,13 +674,16 @@ async fn confirm_region(
         };
         let _ = minibar.set_position(PhysicalPosition::new(px, py));
         let _ = minibar.set_size(PhysicalSize::new(bar_pw as u32, bar_ph as u32));
+        minibar_ignore_rect = Some((px, py, bar_pw, bar_ph));
     }
 
     let aspect = (region.height.max(1) as f64) / (region.width.max(1) as f64);
     *state.last_region_aspect.lock().unwrap() = aspect;
 
     let session = match cfg.capture_mode {
-        CaptureMode::Page => spawn_page_worker(app.clone(), region, session_dir, cfg),
+        CaptureMode::Page => {
+            spawn_page_worker(app.clone(), region, session_dir, cfg, minibar_ignore_rect)
+        }
         CaptureMode::Scroll => spawn_scroll_worker(app.clone(), region, session_dir, cfg),
     };
     *state.active_session.lock().unwrap() = Some(session);

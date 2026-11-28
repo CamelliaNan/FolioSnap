@@ -21,6 +21,9 @@ export interface CaptureConfig {
   captureFirstFrame: boolean;
   enableDedup: boolean;
   dedupHammingThreshold: number;
+  enableAssistTurn: boolean;
+  assistTurnIntervalMs: number;
+  assistTurnStopRetries: number;
 
   scrollPollIntervalMs: number;
   scrollAutoStepNotches: number;

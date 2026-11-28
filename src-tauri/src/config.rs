@@ -39,6 +39,12 @@ pub struct CaptureConfig {
     pub capture_first_frame: bool,
     pub enable_dedup: bool,
     pub dedup_hamming_threshold: u32,
+    #[serde(default)]
+    pub enable_assist_turn: bool,
+    #[serde(default = "default_assist_turn_interval_ms")]
+    pub assist_turn_interval_ms: u64,
+    #[serde(default = "default_assist_turn_stop_retries")]
+    pub assist_turn_stop_retries: u32,
 
     // Scroll mode (manual & auto)
     pub scroll_poll_interval_ms: u64,
@@ -59,6 +65,14 @@ pub struct CaptureConfig {
 
 fn default_select_shortcut() -> String {
     "Ctrl+Alt+A".to_string()
+}
+
+fn default_assist_turn_interval_ms() -> u64 {
+    1000
+}
+
+fn default_assist_turn_stop_retries() -> u32 {
+    3
 }
 
 pub fn default_output_dir() -> PathBuf {
@@ -89,6 +103,9 @@ impl Default for CaptureConfig {
             capture_first_frame: true,
             enable_dedup: true,
             dedup_hamming_threshold: 10,
+            enable_assist_turn: false,
+            assist_turn_interval_ms: default_assist_turn_interval_ms(),
+            assist_turn_stop_retries: default_assist_turn_stop_retries(),
 
             scroll_poll_interval_ms: 100,
             scroll_auto_step_notches: 2,

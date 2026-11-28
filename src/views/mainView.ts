@@ -105,6 +105,17 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
             <div class="check-list">
               <label class="check-item"><input type="checkbox" id="cb-first" />开始监控时自动截取当前首帧</label>
               <label class="check-item"><input type="checkbox" id="cb-dedup" />开启回翻去重（跳过本次已截过的重复页）</label>
+              <label class="check-item"><input type="checkbox" id="cb-assist-turn" />开启辅助翻页（学习首次切页键鼠动作，自动续翻至尾页/重复）</label>
+            </div>
+            <div id="assist-turn-params" class="disabled-block" style="margin-top:6px;">
+              <div class="form-row">
+                <span class="form-label">辅助翻页间隔</span>
+                <input type="number" id="input-assist-interval" min="350" max="10000" step="100" />
+                <span class="unit-tag">ms</span>
+                <span class="form-label" style="width:62px;">尾页判定</span>
+                <input type="number" id="input-assist-retries" min="2" max="10" step="1" style="max-width:68px;" />
+                <span class="unit-tag">次无变</span>
+              </div>
             </div>
           </div>
 
@@ -254,6 +265,10 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
   const inputWhite = $<HTMLInputElement>("input-white");
   const cbFirst = $<HTMLInputElement>("cb-first");
   const cbDedup = $<HTMLInputElement>("cb-dedup");
+  const cbAssistTurn = $<HTMLInputElement>("cb-assist-turn");
+  const assistParams = $("assist-turn-params");
+  const inputAssistInterval = $<HTMLInputElement>("input-assist-interval");
+  const inputAssistRetries = $<HTMLInputElement>("input-assist-retries");
   const inputStep = $<HTMLInputElement>("input-step");
   const inputDelay = $<HTMLInputElement>("input-delay");
   const cbSticky = $<HTMLInputElement>("cb-sticky");
@@ -331,6 +346,10 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     inputWhite.value = (c.whiteRatioThreshold * 100).toFixed(1);
     cbFirst.checked = c.captureFirstFrame;
     cbDedup.checked = c.enableDedup;
+    cbAssistTurn.checked = !!c.enableAssistTurn;
+    inputAssistInterval.value = String(c.assistTurnIntervalMs || 1000);
+    inputAssistRetries.value = String(c.assistTurnStopRetries || 3);
+    assistParams.classList.toggle("disabled-block", !cbAssistTurn.checked);
     inputStep.value = String(c.scrollAutoStepNotches);
     inputDelay.value = String(c.scrollAutoDelayMs);
     cbSticky.checked = c.scrollAutoStickyDetect;
@@ -349,11 +368,14 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     sessionName: inputDocName.value.trim(),
     imageFormat: selectFmt.value === "JPEG" ? "JPEG" : "PNG",
     filenamePrefix: inputPrefix.value.trim() || "slide_",
-    stabilityMs: Math.max(0, Number(inputStability.value) || 400),
-    changeRatioThreshold: Math.max(0.001, (Number(inputChange.value) || 0.8) / 100),
+    stabilityMs: Math.max(0, Number(inputStability.value) || 220),
+    changeRatioThreshold: Math.max(0.001, (Number(inputChange.value) || 0.4) / 100),
     whiteRatioThreshold: Math.min(0.999, Math.max(0.8, (Number(inputWhite.value) || 97.5) / 100)),
     captureFirstFrame: cbFirst.checked,
     enableDedup: cbDedup.checked,
+    enableAssistTurn: cbAssistTurn.checked,
+    assistTurnIntervalMs: Math.max(350, Number(inputAssistInterval.value) || 1000),
+    assistTurnStopRetries: Math.max(2, Number(inputAssistRetries.value) || 3),
     scrollAutoStepNotches: Math.max(1, Number(inputStep.value) || 2),
     scrollAutoDelayMs: Math.max(150, Number(inputDelay.value) || 800),
     scrollAutoStickyDetect: cbSticky.checked,
@@ -377,6 +399,9 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     inputWhite,
     cbFirst,
     cbDedup,
+    cbAssistTurn,
+    inputAssistInterval,
+    inputAssistRetries,
     inputStep,
     inputDelay,
     cbSticky,
@@ -424,16 +449,22 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
   const badgeAcc = $("badge-acc");
   let permState: PermissionStatus = { isMacos: false, screenRecording: true, accessibility: true };
 
+  const needsAccessibilityPerm = () =>
+    (currentMode === "scroll" && currentSubmode === "auto") ||
+    (currentMode === "page" && cbAssistTurn.checked);
+
   const syncPermUI = (p: PermissionStatus) => {
     permState = p;
     const needScreen = p.isMacos && !p.screenRecording;
-    const needAcc =
-      p.isMacos && currentMode === "scroll" && currentSubmode === "auto" && !p.accessibility;
+    const needAcc = p.isMacos && needsAccessibilityPerm() && !p.accessibility;
     permBanner.classList.toggle("show", needScreen || needAcc);
     if (needScreen) {
       permBannerText.textContent = "macOS 需要先授权「屏幕录制」权限才可框选截取";
     } else if (needAcc) {
-      permBannerText.textContent = "自动代滚需要先授权 macOS「辅助功能」权限才可开始";
+      permBannerText.textContent =
+        currentMode === "page"
+          ? "辅助翻页需要先授权 macOS「辅助功能」权限才可学习与自动翻页"
+          : "自动代滚需要先授权 macOS「辅助功能」权限才可开始";
     }
     badgeScreen.textContent = p.screenRecording ? "已授权" : "未授权";
     badgeScreen.className = `perm-badge ${p.screenRecording ? "ok" : "missing"}`;
@@ -441,6 +472,11 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     badgeAcc.className = `perm-badge ${p.accessibility ? "ok" : "missing"}`;
     void fitWindowHeight();
   };
+
+  cbAssistTurn.addEventListener("change", () => {
+    assistParams.classList.toggle("disabled-block", !cbAssistTurn.checked);
+    syncPermUI(permState);
+  });
 
   const refreshPermissions = async (): Promise<PermissionStatus> => {
     const p = await invoke<PermissionStatus>("check_macos_permissions");
@@ -461,7 +497,7 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
   $("btn-grant-acc").onclick = () => void invoke("open_macos_accessibility_settings");
   $("btn-perm-verify").onclick = async () => {
     const p = await refreshPermissions();
-    const needAcc = currentMode === "scroll" && currentSubmode === "auto";
+    const needAcc = needsAccessibilityPerm();
     if (p.screenRecording && (!needAcc || p.accessibility)) {
       modalPerm.classList.remove("open");
     } else if (!p.screenRecording) {
@@ -473,7 +509,7 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
 
   const triggerSelect = async () => {
     const p = await refreshPermissions();
-    const needAcc = currentMode === "scroll" && currentSubmode === "auto";
+    const needAcc = needsAccessibilityPerm();
     if (p.isMacos && (!p.screenRecording || (needAcc && !p.accessibility))) {
       modalPerm.classList.add("open");
       return;
