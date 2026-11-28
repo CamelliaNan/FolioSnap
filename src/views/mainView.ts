@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { LogicalSize, getCurrentWindow } from "@tauri-apps/api/window";
-import { open } from "@tauri-apps/plugin-dialog";
-import type { CaptureConfig, HistoryRecord, PermissionStatus } from "../types";
+import { confirm, open } from "@tauri-apps/plugin-dialog";
+import type { CaptureConfig, HistoryBuckets, HistoryRecord, PermissionStatus } from "../types";
 
 const ICON_SETTINGS = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>`;
 const ICON_MINIMIZE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="8" x2="13" y2="8"/></svg>`;
 const ICON_CLOSE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3.5" y1="3.5" x2="12.5" y2="12.5"/><line x1="12.5" y1="3.5" x2="3.5" y2="12.5"/></svg>`;
+const ICON_FOLDER = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.2a1 1 0 0 1 1-1h3.4l1.3 1.5h5.7a1 1 0 0 1 1 1v6.1a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1V4.2z"/></svg>`;
 
 function formatKeyEventToShortcut(e: KeyboardEvent): string | null {
   const ignored = new Set(["Control", "Shift", "Alt", "Meta"]);
@@ -133,7 +134,7 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
           </div>
 
           <div class="perm-banner" id="perm-banner">
-            <span>macOS 需要先授权「屏幕录制」权限才可框选截取</span>
+            <span id="perm-banner-text">macOS 需要先授权「屏幕录制」权限才可框选截取</span>
             <div style="display:flex;gap:6px;flex-shrink:0;">
               <button class="btn btn-xs btn-ink" id="btn-open-perm-modal">前往授权</button>
               <button class="btn btn-xs" id="btn-recheck-perm">重新检测</button>
@@ -180,17 +181,20 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
           </div>
         </div>
 
-        <!-- History Modal -->
+        <!-- History & Hidden Vault Modal -->
         <div class="modal-backdrop" id="modal-history">
           <div class="modal-card">
             <div class="modal-head">
-              <span class="modal-title">历史截取记录（点击任意记录重新编辑与导出 PDF）</span>
-              <button class="win-btn close" id="btn-close-history" title="关闭">${ICON_CLOSE}</button>
+              <span class="modal-title" id="history-modal-title">历史截取记录</span>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <button class="btn btn-xs" id="btn-toggle-vault">隐藏库 (0)</button>
+                <button class="win-btn close" id="btn-close-history" title="关闭">${ICON_CLOSE}</button>
+              </div>
             </div>
             <div class="modal-body">
               <div class="history-list" id="history-list"></div>
-              <div class="desc-note" style="margin:0;">
-                仅显示本地仍可访问的记录；移除或改名仅修改记录列表，不会影响磁盘中的原图文件。
+              <div class="desc-note" id="history-modal-note" style="margin:0;">
+                仅显示本地仍可访问的记录；「隐藏」仅移入隐藏库不删文件，「删除」会同时移除本地图片和文件夹。
               </div>
             </div>
           </div>
@@ -392,23 +396,28 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
 
   $("mode-page").onclick = () => {
     applyModeUI("page");
+    syncPermUI(permState);
     schedulePersistConfig();
   };
   $("mode-scroll").onclick = () => {
     applyModeUI("scroll");
+    syncPermUI(permState);
     schedulePersistConfig();
   };
   $("sub-manual").onclick = () => {
     applySubmodeUI("manual");
+    syncPermUI(permState);
     schedulePersistConfig();
   };
   $("sub-auto").onclick = () => {
     applySubmodeUI("auto");
+    syncPermUI(permState);
     schedulePersistConfig();
   };
 
   // --- macOS Pre-Flight Permission Gate ---
   const permBanner = $("perm-banner");
+  const permBannerText = $("perm-banner-text");
   const modalPerm = $("modal-perm");
   const badgeScreen = $("badge-screen");
   const badgeAcc = $("badge-acc");
@@ -417,7 +426,14 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
   const syncPermUI = (p: PermissionStatus) => {
     permState = p;
     const needScreen = p.isMacos && !p.screenRecording;
-    permBanner.classList.toggle("show", needScreen);
+    const needAcc =
+      p.isMacos && currentMode === "scroll" && currentSubmode === "auto" && !p.accessibility;
+    permBanner.classList.toggle("show", needScreen || needAcc);
+    if (needScreen) {
+      permBannerText.textContent = "macOS 需要先授权「屏幕录制」权限才可框选截取";
+    } else if (needAcc) {
+      permBannerText.textContent = "自动代滚需要先授权 macOS「辅助功能」权限才可开始";
+    }
     badgeScreen.textContent = p.screenRecording ? "已授权" : "未授权";
     badgeScreen.className = `perm-badge ${p.screenRecording ? "ok" : "missing"}`;
     badgeAcc.textContent = p.accessibility ? "已授权" : "未授权";
@@ -444,16 +460,20 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
   $("btn-grant-acc").onclick = () => void invoke("open_macos_accessibility_settings");
   $("btn-perm-verify").onclick = async () => {
     const p = await refreshPermissions();
-    if (p.screenRecording) {
+    const needAcc = currentMode === "scroll" && currentSubmode === "auto";
+    if (p.screenRecording && (!needAcc || p.accessibility)) {
       modalPerm.classList.remove("open");
-    } else {
+    } else if (!p.screenRecording) {
       alert("尚未检测到「屏幕录制」授权。勾选后如果 macOS 提示“退出并重新打开”，请重启素拓一次即可生效。");
+    } else {
+      alert("尚未检测到「辅助功能」授权。请在系统设置 → 隐私与安全性 → 辅助功能中勾选 FolioSnap。");
     }
   };
 
   const triggerSelect = async () => {
     const p = await refreshPermissions();
-    if (p.isMacos && !p.screenRecording) {
+    const needAcc = currentMode === "scroll" && currentSubmode === "auto";
+    if (p.isMacos && (!p.screenRecording || (needAcc && !p.accessibility))) {
       modalPerm.classList.add("open");
       return;
     }
@@ -461,7 +481,10 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
       await invoke("start_region_selection", { config: collectConfig() });
     } catch (err) {
       const msg = String(err);
-      if (msg.includes("MACOS_SCREEN_PERMISSION_REQUIRED")) {
+      if (
+        msg.includes("MACOS_SCREEN_PERMISSION_REQUIRED") ||
+        msg.includes("MACOS_ACCESSIBILITY_PERMISSION_REQUIRED")
+      ) {
         modalPerm.classList.add("open");
       } else {
         alert(`启动框选失败：${msg}`);
@@ -563,27 +586,62 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
     setShortcutFeedback("已清空历史记录列表（本地截图文件未受影响）");
   };
 
-  // --- History Modal ---
+  // --- History & Hidden Vault Modal ---
   const modalHistory = $("modal-history");
   const historyListEl = $("history-list");
+  const historyTitleEl = $("history-modal-title");
+  const historyNoteEl = $("history-modal-note");
+  const btnToggleVault = $("btn-toggle-vault") as HTMLButtonElement;
   const btnHistory = $("btn-history");
-  let cachedHistory: HistoryRecord[] = [];
+  let buckets: HistoryBuckets = { visible: [], hidden: [] };
+  let viewingVault = false;
 
-  const renderHistoryItems = (records: HistoryRecord[]) => {
-    cachedHistory = records;
-    if (records.length === 0) {
+  const renderHistoryItems = (next: HistoryBuckets) => {
+    buckets = next;
+    const totalCount = buckets.visible.length + buckets.hidden.length;
+    if (totalCount === 0) {
       btnHistory.style.display = "none";
       modalHistory.classList.remove("open");
       return;
     }
-    btnHistory.style.display = "inline-block";
-    btnHistory.textContent = `历史记录 (${records.length})`;
 
+    btnHistory.style.display = "inline-block";
+    btnHistory.textContent =
+      buckets.visible.length > 0 ? `历史记录 (${buckets.visible.length})` : "历史记录";
+
+    if (viewingVault) {
+      historyTitleEl.textContent = `隐藏库（已隐藏 ${buckets.hidden.length} 条）`;
+      btnToggleVault.textContent = `返回列表 (${buckets.visible.length})`;
+      historyNoteEl.textContent =
+        "隐藏库中的记录可随时恢复、编辑或改名；点击红色「删除」将同时删除本地照片与文件夹。";
+    } else {
+      historyTitleEl.textContent = "历史截取记录";
+      btnToggleVault.textContent = `隐藏库 (${buckets.hidden.length})`;
+      historyNoteEl.textContent =
+        "仅显示本地仍可访问的记录；「隐藏」仅移入隐藏库不删文件，「删除」会同时移除本地图片和文件夹。";
+    }
+
+    const list: HistoryRecord[] = viewingVault ? buckets.hidden : buckets.visible;
     historyListEl.innerHTML = "";
-    for (const rec of records) {
+
+    if (list.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "desc-note";
+      empty.style.textAlign = "center";
+      empty.style.padding = "20px 0";
+      empty.textContent = viewingVault ? "隐藏库中暂无记录" : "暂无显示中的记录（可点击右上角查看隐藏库）";
+      historyListEl.appendChild(empty);
+      return;
+    }
+
+    for (const rec of list) {
       const row = document.createElement("div");
       row.className = "history-item";
       const unit = rec.isScroll ? `${rec.itemCount} 段长图` : `${rec.itemCount} 张截图`;
+      const hideOrRestoreBtn = viewingVault
+        ? `<button class="btn btn-xs btn-green act-toggle-hide">恢复</button>`
+        : `<button class="btn btn-xs act-toggle-hide">隐藏</button>`;
+
       row.innerHTML = `
         <div class="history-main">
           <div class="history-top">
@@ -593,9 +651,11 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
           <div class="history-meta">${rec.createdAt} · ${unit}</div>
         </div>
         <div class="history-actions">
+          <button class="btn btn-icon-xs act-folder" title="在资源管理器 / 访达中打开文件夹">${ICON_FOLDER}</button>
           <button class="btn btn-xs btn-ink act-open">编辑</button>
           <button class="btn btn-xs act-rename">改名</button>
-          <button class="btn btn-xs act-remove">移除</button>
+          ${hideOrRestoreBtn}
+          <button class="btn btn-xs btn-red act-delete">删除</button>
         </div>
       `;
       (row.querySelector(".history-name") as HTMLElement).textContent = rec.title;
@@ -612,19 +672,42 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
 
       (row.querySelector(".history-main") as HTMLElement).onclick = () => void openRec();
       (row.querySelector(".act-open") as HTMLButtonElement).onclick = () => void openRec();
+      (row.querySelector(".act-folder") as HTMLButtonElement).onclick = async () => {
+        try {
+          await invoke("open_folder", { path: rec.sessionDir });
+        } catch (err) {
+          alert(`打开文件夹失败：${String(err)}`);
+        }
+      };
       (row.querySelector(".act-rename") as HTMLButtonElement).onclick = async () => {
         const nextTitle = window.prompt("修改记录名称（仅修改记录列表，不改本地文件夹名）：", rec.title);
         if (nextTitle && nextTitle.trim()) {
-          const updated = await invoke<HistoryRecord[]>("rename_history_record", {
+          const updated = await invoke<HistoryBuckets>("rename_history_record", {
             id: rec.id,
             title: nextTitle.trim(),
           });
           renderHistoryItems(updated);
         }
       };
-      (row.querySelector(".act-remove") as HTMLButtonElement).onclick = async () => {
-        const updated = await invoke<HistoryRecord[]>("remove_history_record", { id: rec.id });
+      (row.querySelector(".act-toggle-hide") as HTMLButtonElement).onclick = async () => {
+        const updated = await invoke<HistoryBuckets>("set_history_hidden", {
+          id: rec.id,
+          hidden: !viewingVault,
+        });
         renderHistoryItems(updated);
+      };
+      (row.querySelector(".act-delete") as HTMLButtonElement).onclick = async () => {
+        const ok = await confirm(
+          `确定彻底删除“${rec.title}”吗？\n\n此操作将同时删除该历史记录以及本地磁盘中的所有截图和文件夹，且无法恢复！`,
+          { title: "确认彻底删除", kind: "warning" },
+        );
+        if (!ok) return;
+        try {
+          const updated = await invoke<HistoryBuckets>("delete_history_and_files", { id: rec.id });
+          renderHistoryItems(updated);
+        } catch (err) {
+          alert(`删除失败：${String(err)}`);
+        }
       };
 
       historyListEl.appendChild(row);
@@ -632,13 +715,19 @@ export async function renderMainView(root: HTMLElement): Promise<void> {
   };
 
   const refreshHistoryButton = async () => {
-    const records = await invoke<HistoryRecord[]>("list_history");
-    renderHistoryItems(records);
+    const next = await invoke<HistoryBuckets>("list_history_buckets");
+    renderHistoryItems(next);
+  };
+
+  btnToggleVault.onclick = () => {
+    viewingVault = !viewingVault;
+    renderHistoryItems(buckets);
   };
 
   btnHistory.onclick = async () => {
+    viewingVault = false;
     await refreshHistoryButton();
-    if (cachedHistory.length > 0) {
+    if (buckets.visible.length + buckets.hidden.length > 0) {
       modalHistory.classList.add("open");
     }
   };

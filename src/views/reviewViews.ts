@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { save } from "@tauri-apps/plugin-dialog";
+import { confirm, save } from "@tauri-apps/plugin-dialog";
 import type { ReviewPayload } from "../types";
 
 const ICON_MAXIMIZE = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3" y="3" width="10" height="10" rx="0.5"/></svg>`;
@@ -62,6 +62,7 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
             <label class="check-item"><input type="checkbox" id="cb-renum" checked />确认时自动连续编号</label>
             <div class="spacer"></div>
             <button class="btn" id="btn-folder">打开文件夹</button>
+            <button class="btn btn-red" id="btn-delete-session" title="彻底删除本次记录及本地图片和文件夹">删除本次记录</button>
             <button class="btn btn-ink" id="btn-pdf">一键导出 PDF</button>
             <button class="btn btn-green" id="btn-confirm">确认完成</button>
           </div>
@@ -259,6 +260,20 @@ export async function renderReviewView(root: HTMLElement): Promise<void> {
 
   document.getElementById("btn-folder")!.onclick = () => void openLocalFolder(payload.sessionDir);
 
+  document.getElementById("btn-delete-session")!.onclick = async () => {
+    const ok = await confirm(
+      `确定彻底删除本次截取的所有图片和本地文件夹吗？\n\n目录：${payload.sessionDir}\n\n此操作将同时删除历史记录与磁盘文件，且无法恢复！`,
+      { title: "确认彻底删除本次截取", kind: "warning" },
+    );
+    if (!ok) return;
+    try {
+      await invoke("delete_session_and_files", { sessionDir: payload.sessionDir });
+      await win.close();
+    } catch (err) {
+      alert(`删除失败：${String(err)}`);
+    }
+  };
+
   document.getElementById("btn-pdf")!.onclick = async () => {
     if (kept.length === 0) return;
     const baseName = payload.sessionDir.split(/[\\/]/).pop() || "slides";
@@ -350,6 +365,7 @@ export async function renderScrollReviewView(root: HTMLElement): Promise<void> {
             </select>
             <div class="spacer"></div>
             <button class="btn" id="btn-folder">打开文件夹</button>
+            <button class="btn btn-red" id="btn-delete-session" title="彻底删除本次记录及本地长图和文件夹">删除本次记录</button>
             <button class="btn btn-ink" id="btn-smart-pdf">智能分页导出 PDF</button>
             <button class="btn btn-green" id="btn-confirm">确认完成</button>
           </div>
@@ -362,6 +378,20 @@ export async function renderScrollReviewView(root: HTMLElement): Promise<void> {
   document.getElementById("btn-max")!.onclick = () => void win.toggleMaximize();
   document.getElementById("btn-close")!.onclick = () => void win.close();
   document.getElementById("btn-folder")!.onclick = () => void openLocalFolder(payload.sessionDir);
+
+  document.getElementById("btn-delete-session")!.onclick = async () => {
+    const ok = await confirm(
+      `确定彻底删除本次截取的所有图片和本地文件夹吗？\n\n目录：${payload.sessionDir}\n\n此操作将同时删除历史记录与磁盘文件，且无法恢复！`,
+      { title: "确认彻底删除本次截取", kind: "warning" },
+    );
+    if (!ok) return;
+    try {
+      await invoke("delete_session_and_files", { sessionDir: payload.sessionDir });
+      await win.close();
+    } catch (err) {
+      alert(`删除失败：${String(err)}`);
+    }
+  };
   document.getElementById("btn-confirm")!.onclick = () => void win.close();
 
   const ratioSelect = document.getElementById("pdf-ratio-select") as HTMLSelectElement;

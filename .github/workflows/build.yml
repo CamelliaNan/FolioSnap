@@ -50,12 +50,16 @@ jobs:
       - name: Build Tauri release bundle
         run: npm run tauri build
 
-      - name: Ad-hoc codesign macOS app bundle
+      - name: Ad-hoc codesign macOS app bundle & package DMG with Applications link
         if: matrix.platform == 'macos-latest'
         run: |
           codesign --force --deep --sign - src-tauri/target/release/bundle/macos/FolioSnap.app
-          rm -f src-tauri/target/release/bundle/dmg/*.dmg
-          hdiutil create -volname "FolioSnap" -srcfolder src-tauri/target/release/bundle/macos/FolioSnap.app -ov -format UDZO src-tauri/target/release/bundle/dmg/FolioSnap_2.0.0_aarch64.dmg
+          rm -rf dmg_stage src-tauri/target/release/bundle/dmg/*.dmg
+          mkdir -p dmg_stage
+          cp -R src-tauri/target/release/bundle/macos/FolioSnap.app dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "FolioSnap" -srcfolder dmg_stage -ov -format UDZO src-tauri/target/release/bundle/dmg/FolioSnap_2.0.0_aarch64.dmg
+          rm -rf dmg_stage
 
       - name: Report binary sizes (Windows)
         if: matrix.platform == 'windows-latest'

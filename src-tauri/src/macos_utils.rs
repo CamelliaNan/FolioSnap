@@ -1,4 +1,5 @@
-//! macOS native helpers: Main-thread-safe Full-Screen Space overlays & pre-flight permission checks.
+//! macOS native helpers: Main-thread-safe Full-Screen Space overlays, pre-flight permission checks,
+//! and native CoreGraphics wheel scrolling (reliable across Safari/Chrome/Preview/full-screen Spaces).
 
 use serde::Serialize;
 use tauri::{AppHandle, WebviewWindow};
@@ -16,10 +17,36 @@ mod mac {
     use super::*;
     use std::ffi::{c_char, c_void};
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGPreflightScreenCaptureAccess() -> bool;
         fn CGRequestScreenCaptureAccess() -> bool;
+        fn CGEventCreateMouseEvent(
+            source: *const c_void,
+            mouse_type: u32,
+            mouse_cursor_position: CGPoint,
+            mouse_button: u32,
+        ) -> *mut c_void;
+        fn CGEventCreateScrollWheelEvent(
+            source: *const c_void,
+            units: u32,
+            wheel_count: u32,
+            wheel1: i32,
+            ...
+        ) -> *mut c_void;
+        fn CGEventPost(tap: u32, event: *mut c_void);
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
     }
 
     #[link(name = "ApplicationServices", kind = "framework")]
@@ -64,8 +91,7 @@ mod mac {
         });
     }
 
-    /// Safely toggle macOS ActivationPolicy on the Main Thread (Accessory during
-    /// overlay/monitoring so macOS never switches away from a full-screen Space).
+    /// Safely toggle macOS ActivationPolicy on the Main Thread.
     pub fn set_accessory_mode(app: &AppHandle, accessory: bool) {
         let app_clone = app.clone();
         let _ = app.run_on_main_thread(move || {
@@ -76,6 +102,44 @@ mod mac {
             };
             let _ = app_clone.set_activation_policy(policy);
         });
+    }
+
+    /// Move cursor to logical (x, y) and post a native downward scroll wheel CGEvent.
+    /// Thread-safe via CoreGraphics HID event tap; negative delta scrolls content downward on macOS.
+    pub fn scroll_down_at(logical_x: f64, logical_y: f64, notches: i32) {
+        const K_CG_EVENT_MOUSE_MOVED: u32 = 5;
+        const K_CG_HID_EVENT_TAP: u32 = 0;
+        const K_CG_SCROLL_EVENT_UNIT_LINE: u32 = 1;
+
+        let pt = CGPoint {
+            x: logical_x,
+            y: logical_y,
+        };
+        let lines_down = -(notches.max(1) * 3);
+
+        unsafe {
+            let move_ev = CGEventCreateMouseEvent(
+                std::ptr::null(),
+                K_CG_EVENT_MOUSE_MOVED,
+                pt,
+                0,
+            );
+            if !move_ev.is_null() {
+                CGEventPost(K_CG_HID_EVENT_TAP, move_ev);
+                CFRelease(move_ev as *const c_void);
+            }
+
+            let scroll_ev = CGEventCreateScrollWheelEvent(
+                std::ptr::null(),
+                K_CG_SCROLL_EVENT_UNIT_LINE,
+                1,
+                lines_down,
+            );
+            if !scroll_ev.is_null() {
+                CGEventPost(K_CG_HID_EVENT_TAP, scroll_ev);
+                CFRelease(scroll_ev as *const c_void);
+            }
+        }
     }
 
     pub fn check_permissions() -> PermissionStatus {
@@ -113,6 +177,8 @@ mod mac {
 
     pub fn set_accessory_mode(_app: &AppHandle, _accessory: bool) {}
 
+    pub fn scroll_down_at(_logical_x: f64, _logical_y: f64, _notches: i32) {}
+
     pub fn check_permissions() -> PermissionStatus {
         PermissionStatus {
             is_macos: false,
@@ -130,5 +196,5 @@ mod mac {
 
 pub use mac::{
     check_permissions, configure_fullscreen_overlay, open_accessibility_settings,
-    request_screen_recording, set_accessory_mode,
+    request_screen_recording, scroll_down_at, set_accessory_mode,
 };

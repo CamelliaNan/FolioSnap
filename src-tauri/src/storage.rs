@@ -16,9 +16,18 @@ pub struct HistoryRecord {
     pub stitched_path: Option<String>,
     pub stitch_count: u32,
     pub region_aspect_ratio: f64,
+    #[serde(default)]
+    pub hidden: bool,
     /// Dynamically computed when listing history (number of existing slides or stitched segments)
     #[serde(default)]
     pub item_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryBuckets {
+    pub visible: Vec<HistoryRecord>,
+    pub hidden: Vec<HistoryRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,4 +123,18 @@ pub fn filter_accessible_history(records: &[HistoryRecord]) -> Vec<HistoryRecord
         }
     }
     valid
+}
+
+pub fn split_accessible_history(records: &[HistoryRecord]) -> HistoryBuckets {
+    let valid = filter_accessible_history(records);
+    let mut visible = Vec::new();
+    let mut hidden = Vec::new();
+    for rec in valid {
+        if rec.hidden {
+            hidden.push(rec);
+        } else {
+            visible.push(rec);
+        }
+    }
+    HistoryBuckets { visible, hidden }
 }

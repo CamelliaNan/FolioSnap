@@ -10,7 +10,7 @@ use crate::capture::{
     capture_all_monitor_snapshots, spawn_page_worker, spawn_scroll_worker, ActiveSession,
     MonitorSnapshot,
 };
-use crate::config::{default_output_dir, CaptureConfig, CaptureMode, CaptureRegion};
+use crate::config::{default_output_dir, CaptureConfig, CaptureMode, CaptureRegion, ScrollSubmode};
 use crate::macos_utils::{
     check_permissions, configure_fullscreen_overlay, open_accessibility_settings,
     request_screen_recording, set_accessory_mode, PermissionStatus,
@@ -18,8 +18,8 @@ use crate::macos_utils::{
 use crate::pdf_export::{write_images_to_pdf, write_rgba_pages_to_pdf};
 use crate::stitcher::smart_split_image;
 use crate::storage::{
-    filter_accessible_history, load_state, save_state, scan_session_images, HistoryRecord,
-    PersistedState,
+    load_state, save_state, scan_session_images, split_accessible_history, HistoryBuckets,
+    HistoryRecord, PersistedState,
 };
 use chrono::Local;
 use serde::Serialize;
@@ -149,9 +149,9 @@ fn update_select_shortcut(
 }
 
 #[tauri::command]
-fn list_history(state: State<'_, AppState>) -> Vec<HistoryRecord> {
+fn list_history_buckets(state: State<'_, AppState>) -> HistoryBuckets {
     let persisted = state.persisted.lock().unwrap();
-    filter_accessible_history(&persisted.history)
+    split_accessible_history(&persisted.history)
 }
 
 #[tauri::command]
@@ -159,7 +159,7 @@ fn rename_history_record(
     state: State<'_, AppState>,
     id: String,
     title: String,
-) -> Result<Vec<HistoryRecord>, String> {
+) -> Result<HistoryBuckets, String> {
     let clean = title.trim();
     if clean.is_empty() {
         return Err("记录名称不能为空".into());
@@ -169,19 +169,67 @@ fn rename_history_record(
         rec.title = clean.to_string();
     }
     save_state(&persisted)?;
-    Ok(filter_accessible_history(&persisted.history))
+    Ok(split_accessible_history(&persisted.history))
 }
 
 #[tauri::command]
-fn remove_history_record(
+fn set_history_hidden(
     state: State<'_, AppState>,
     id: String,
-) -> Result<Vec<HistoryRecord>, String> {
-    // Only removes the index record from state.json; never touches local screenshot files!
+    hidden: bool,
+) -> Result<HistoryBuckets, String> {
     let mut persisted = state.persisted.lock().unwrap();
+    if let Some(rec) = persisted.history.iter_mut().find(|r| r.id == id) {
+        rec.hidden = hidden;
+    }
+    save_state(&persisted)?;
+    Ok(split_accessible_history(&persisted.history))
+}
+
+#[tauri::command]
+fn delete_history_and_files(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<HistoryBuckets, String> {
+    let mut persisted = state.persisted.lock().unwrap();
+    let dir_to_delete = persisted
+        .history
+        .iter()
+        .find(|r| r.id == id)
+        .map(|r| r.session_dir.clone());
     persisted.history.retain(|r| r.id != id);
     save_state(&persisted)?;
-    Ok(filter_accessible_history(&persisted.history))
+
+    if let Some(dir_str) = dir_to_delete {
+        let p = PathBuf::from(&dir_str);
+        if p.exists() && p.is_dir() {
+            std::fs::remove_dir_all(&p).map_err(|e| format!("删除本地文件夹失败: {e}"))?;
+        }
+    }
+    Ok(split_accessible_history(&persisted.history))
+}
+
+#[tauri::command]
+fn delete_session_and_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_dir: String,
+) -> Result<(), String> {
+    {
+        let mut persisted = state.persisted.lock().unwrap();
+        persisted.history.retain(|r| r.session_dir != session_dir);
+        save_state(&persisted)?;
+    }
+
+    let p = PathBuf::from(&session_dir);
+    if p.exists() && p.is_dir() {
+        std::fs::remove_dir_all(&p).map_err(|e| format!("删除本地文件夹失败: {e}"))?;
+    }
+
+    if let Some(m) = app.get_webview_window("main") {
+        let _ = m.emit("history-updated", ());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -354,10 +402,18 @@ async fn start_region_selection(
         return Ok(());
     }
 
-    // Hard pre-flight check on macOS: require Screen Recording permission BEFORE hiding main or opening selector
+    // Hard pre-flight check on macOS: require Screen Recording (and Accessibility for Auto-Scroll) BEFORE hiding main
     let perms = check_permissions();
-    if perms.is_macos && !perms.screen_recording {
-        return Err("MACOS_SCREEN_PERMISSION_REQUIRED".into());
+    if perms.is_macos {
+        if !perms.screen_recording {
+            return Err("MACOS_SCREEN_PERMISSION_REQUIRED".into());
+        }
+        if config.capture_mode == CaptureMode::Scroll
+            && config.scroll_submode == ScrollSubmode::Auto
+            && !perms.accessibility
+        {
+            return Err("MACOS_ACCESSIBILITY_PERMISSION_REQUIRED".into());
+        }
     }
 
     {
@@ -669,6 +725,7 @@ async fn finish_monitoring(
             stitched_path: payload.stitched_path.clone(),
             stitch_count: payload.stitch_count,
             region_aspect_ratio: payload.region_aspect_ratio,
+            hidden: false,
             item_count: if payload.is_scroll {
                 payload.stitch_count as usize
             } else {
@@ -837,9 +894,11 @@ pub fn run() {
             save_user_config,
             reset_config_cache,
             update_select_shortcut,
-            list_history,
+            list_history_buckets,
             rename_history_record,
-            remove_history_record,
+            set_history_hidden,
+            delete_history_and_files,
+            delete_session_and_files,
             clear_history_records,
             open_history_review,
             check_macos_permissions,

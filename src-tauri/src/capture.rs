@@ -2,6 +2,7 @@
 
 use crate::config::{CaptureConfig, CaptureRegion, ScrollSubmode};
 use crate::detector::{FrameMonitorStateMachine, MonitorState};
+use crate::macos_utils;
 use crate::stitcher::{ScrollStitcher, StitchStatus};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use enigo::{Axis, Coordinate, Enigo, Mouse, Settings};
@@ -458,15 +459,20 @@ pub fn spawn_scroll_worker(
                         continue;
                     }
 
+                    #[cfg(target_os = "macos")]
+                    {
+                        let _ = &enigo_opt;
+                        let mx = region.logical_x + region.logical_w / 2.0;
+                        let my = region.logical_y + region.logical_h / 2.0;
+                        macos_utils::scroll_down_at(mx, my, config.scroll_auto_step_notches);
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     if let Some(enigo) = enigo_opt.as_mut() {
-                        #[cfg(target_os = "macos")]
-                        let (mx, my) = (
-                            (region.logical_x + region.logical_w / 2.0) as i32,
-                            (region.logical_y + region.logical_h / 2.0) as i32,
+                        let _ = enigo.move_mouse(
+                            region.phys_center_x,
+                            region.phys_center_y,
+                            Coordinate::Abs,
                         );
-                        #[cfg(not(target_os = "macos"))]
-                        let (mx, my) = (region.phys_center_x, region.phys_center_y);
-                        let _ = enigo.move_mouse(mx, my, Coordinate::Abs);
                         let _ = enigo.scroll(config.scroll_auto_step_notches, Axis::Vertical);
                     }
 

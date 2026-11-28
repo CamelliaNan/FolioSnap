@@ -45,7 +45,13 @@ export interface HistoryRecord {
   stitchedPath: string | null;
   stitchCount: number;
   regionAspectRatio: number;
+  hidden: boolean;
   itemCount: number;
+}
+
+export interface HistoryBuckets {
+  visible: HistoryRecord[];
+  hidden: HistoryRecord[];
 }
 
 export interface MonitorSnapshot {
