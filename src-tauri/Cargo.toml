@@ -1,6 +1,6 @@
 [package]
 name = "foliosnap"
-version = "2.0.0"
+version = "2.1.0"
 description = "素拓 (FolioSnap) - Lightweight cross-platform watch & scroll screenshot tool"
 authors = ["Camellia Nan"]
 license = "MIT"
