@@ -493,7 +493,7 @@ pub fn spawn_page_worker(
 
         emit_status("监控中，等待画面变化", "#2D6A4F");
 
-        let mut enqueue_slide = |rgba: RgbaImage, status_after: (&str, &str)| {
+        let enqueue_slide = |rgba: RgbaImage| {
             let (p, cnt) = {
                 let mut guard = paths_c.lock().unwrap();
                 let idx = guard.len() + 1;
@@ -521,7 +521,6 @@ pub fn spawn_page_worker(
                     thumb_data_url: thumb,
                 },
             );
-            emit_status(status_after.0, status_after.1);
         };
 
         while !stop_c.load(Ordering::Relaxed) {
@@ -534,13 +533,15 @@ pub fn spawn_page_worker(
             if do_manual {
                 if let Ok(rgba) = grab_region_with_cache(&region, &mut cached_mon) {
                     sm.register_manual_capture(&rgba);
-                    enqueue_slide(rgba, ("已手动补截一张", "#2B5B84"));
+                    enqueue_slide(rgba);
+                    emit_status("已手动补截一张", "#2B5B84");
                 }
             } else if !is_paused {
                 if let Ok(rgba) = grab_region_with_cache(&region, &mut cached_mon) {
                     let dec = sm.process_frame(&rgba, now_s);
                     if dec.should_save {
-                        enqueue_slide(rgba, ("监控中，等待画面变化", "#2D6A4F"));
+                        enqueue_slide(rgba);
+                        emit_status("监控中，等待画面变化", "#2D6A4F");
                     } else {
                         let color = match dec.state {
                             MonitorState::WaitingStable => "#B7791F",
