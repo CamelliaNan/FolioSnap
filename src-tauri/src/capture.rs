@@ -8,7 +8,11 @@ use crate::stitcher::{ScrollStitcher, StitchStatus};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 #[cfg(not(target_os = "macos"))]
 use enigo::{Axis, Coordinate, Enigo, Mouse, Settings};
-use image::{codecs::jpeg::JpegEncoder, codecs::png::PngEncoder, imageops, ImageEncoder, RgbaImage};
+use image::{
+    codecs::jpeg::JpegEncoder,
+    codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder},
+    imageops, ImageEncoder, RgbaImage,
+};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -145,18 +149,42 @@ pub fn capture_all_monitor_snapshots() -> Result<Vec<MonitorSnapshot>, String> {
     Ok(snapshots)
 }
 
-fn grab_region_from_monitor(region: &CaptureRegion) -> Result<RgbaImage, String> {
+fn find_monitor(monitor_id: u32) -> Result<Monitor, String> {
     let monitors = Monitor::all().map_err(|e| e.to_string())?;
-    let mon = monitors
+    monitors
         .into_iter()
-        .find(|m| m.id().ok() == Some(region.monitor_id))
-        .ok_or_else(|| "找不到目标显示器".to_string())?;
-    let full = mon.capture_image().map_err(|e| e.to_string())?;
+        .find(|m| m.id().ok() == Some(monitor_id))
+        .ok_or_else(|| "找不到目标显示器".to_string())
+}
+
+fn grab_region_with_cache(
+    region: &CaptureRegion,
+    cached: &mut Option<Monitor>,
+) -> Result<RgbaImage, String> {
+    if cached.is_none() {
+        *cached = Some(find_monitor(region.monitor_id)?);
+    }
+    let full = match cached.as_ref().unwrap().capture_image() {
+        Ok(img) => img,
+        Err(_) => {
+            *cached = Some(find_monitor(region.monitor_id)?);
+            cached
+                .as_ref()
+                .unwrap()
+                .capture_image()
+                .map_err(|e| e.to_string())?
+        }
+    };
     let x = region.rel_x.min(full.width().saturating_sub(1));
     let y = region.rel_y.min(full.height().saturating_sub(1));
     let w = region.width.min(full.width().saturating_sub(x)).max(1);
     let h = region.height.min(full.height().saturating_sub(y)).max(1);
     Ok(imageops::crop_imm(&full, x, y, w, h).to_image())
+}
+
+fn grab_region_from_monitor(region: &CaptureRegion) -> Result<RgbaImage, String> {
+    let mut cached = None;
+    grab_region_with_cache(region, &mut cached)
 }
 
 fn save_rgba_image(img: &RgbaImage, path: &Path, format: &str, jpeg_quality: u8) -> Result<(), String> {
@@ -175,7 +203,15 @@ fn save_rgba_image(img: &RgbaImage, path: &Path, format: &str, jpeg_quality: u8)
         )
         .map_err(|e| e.to_string())?;
     } else {
-        img.save(path).map_err(|e| e.to_string())?;
+        let mut file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+        let enc = PngEncoder::new_with_quality(&mut file, CompressionType::Fast, PngFilterType::NoFilter);
+        enc.write_image(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -213,8 +249,9 @@ pub fn spawn_page_worker(
 
     let handle = thread::spawn(move || {
         let mut sm = FrameMonitorStateMachine::new(config.clone());
+        let mut cached_mon: Option<Monitor> = None;
         let start_instant = Instant::now();
-        let interval = Duration::from_millis(config.poll_interval_ms.max(50));
+        let interval = Duration::from_millis(config.poll_interval_ms.min(80).max(40));
         let mut last_status = String::new();
         let mut emit_status = |text: &str, color: &str| {
             if last_status != text {
@@ -239,7 +276,7 @@ pub fn spawn_page_worker(
             let is_paused = paused_c.load(Ordering::Relaxed);
 
             if do_manual {
-                if let Ok(rgba) = grab_region_from_monitor(&region) {
+                if let Ok(rgba) = grab_region_with_cache(&region, &mut cached_mon) {
                     sm.register_manual_capture(&rgba);
                     let count = {
                         let mut guard = paths_c.lock().unwrap();
@@ -271,7 +308,7 @@ pub fn spawn_page_worker(
                     }
                 }
             } else if !is_paused {
-                if let Ok(rgba) = grab_region_from_monitor(&region) {
+                if let Ok(rgba) = grab_region_with_cache(&region, &mut cached_mon) {
                     let dec = sm.process_frame(&rgba, now_s);
                     if dec.should_save {
                         let saved = {
