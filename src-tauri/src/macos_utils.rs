@@ -128,6 +128,7 @@ mod mac {
                 CGEventPost(K_CG_HID_EVENT_TAP, move_ev);
                 CFRelease(move_ev as *const c_void);
             }
+            std::thread::sleep(std::time::Duration::from_millis(15));
 
             let scroll_ev = CGEventCreateScrollWheelEvent(
                 std::ptr::null(),

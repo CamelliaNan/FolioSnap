@@ -111,6 +111,45 @@ fn patch_std(buf: &[f32], w: usize, y0: usize, sh: usize) -> f32 {
     (var / n).sqrt()
 }
 
+/// Compute mean absolute difference over the FULL overlapping region for a given downward shift `dy`.
+/// Verifying across the entire overlap (not just a thin strip) eliminates false locks on
+/// repetitive long tables with identical row borders and column grids.
+fn full_overlap_mae(
+    prev_body: &[f32],
+    curr_body: &[f32],
+    w: usize,
+    h: usize,
+    dy: usize,
+    y_step: usize,
+    x_step: usize,
+) -> f64 {
+    if dy >= h {
+        return 1.0;
+    }
+    let overlap_h = h - dy;
+    if overlap_h < 24 {
+        return 1.0;
+    }
+    let mut sum = 0.0f64;
+    let mut cnt = 0u64;
+    let mut y = 0usize;
+    while y < overlap_h {
+        let p_off = (dy + y) * w;
+        let c_off = y * w;
+        let mut x = 0usize;
+        while x < w {
+            sum += (prev_body[p_off + x] - curr_body[c_off + x]).abs() as f64;
+            cnt += 1;
+            x += x_step;
+        }
+        y += y_step;
+    }
+    if cnt == 0 {
+        return 1.0;
+    }
+    (sum / (cnt as f64)) / 255.0
+}
+
 pub fn find_vertical_shift(
     prev_body: &[f32],
     curr_body: &[f32],
@@ -118,19 +157,20 @@ pub fn find_vertical_shift(
     h: usize,
     strip_height: usize,
 ) -> (usize, f64) {
-    if h < 40 || w == 0 {
+    if h < 48 || w == 0 {
         return (0, 1.0);
     }
-    let sh = strip_height.min((h / 4).max(16));
-    let margin = (h / 20).min(8);
+    // Use a tall anchor strip (~30% of viewport, up to 140px) to span multiple table rows
+    let sh = strip_height.max(110).min((h / 3).max(24));
+    let margin = (h / 24).min(8);
 
-    let candidates = [
+    let candidates_y = [
         h.saturating_sub(sh + margin),
-        ((h as f32 * 0.65) as usize).saturating_sub(sh / 2),
-        ((h as f32 * 0.45) as usize).saturating_sub(sh / 2),
+        ((h as f32 * 0.62) as usize).saturating_sub(sh / 2),
+        ((h as f32 * 0.42) as usize).saturating_sub(sh / 2),
     ];
-    let mut orig_y = candidates[0].min(h - sh);
-    for &cy in &candidates {
+    let mut orig_y = candidates_y[0].min(h - sh);
+    for &cy in &candidates_y {
         let cy = cy.min(h - sh);
         if patch_std(prev_body, w, cy, sh) >= 4.0 {
             orig_y = cy;
@@ -138,63 +178,74 @@ pub fn find_vertical_shift(
         }
     }
 
-    // Coarse search (step 4 vertically, 2x vertically & 4x horizontally subsampled)
+    // 1. Coarse strip search (step 4px) collecting ALL candidate shifts
     let step = 4usize;
-    let mut best_y = orig_y;
-    let mut best_err = f32::MAX;
-
+    let mut coarse: Vec<(usize, f32)> = Vec::with_capacity(orig_y / step + 2);
     let mut y = 0usize;
     while y <= orig_y {
         let mut sum = 0.0f32;
         let mut cnt = 0u32;
-        let mut dy = 0usize;
-        while dy < sh {
-            let p_off = (orig_y + dy) * w;
-            let c_off = (y + dy) * w;
+        let mut dy_i = 0usize;
+        while dy_i < sh {
+            let p_off = (orig_y + dy_i) * w;
+            let c_off = (y + dy_i) * w;
             let mut x = 0usize;
             while x < w {
                 sum += (prev_body[p_off + x] - curr_body[c_off + x]).abs();
                 cnt += 1;
                 x += 4;
             }
-            dy += 2;
+            dy_i += 2;
         }
         let err = sum / (cnt.max(1) as f32);
-        if err < best_err {
-            best_err = err;
-            best_y = y;
-        }
+        let shift = orig_y - y;
+        coarse.push((shift, err));
         y += step;
     }
 
-    // Fine 1px refinement
-    let fine_start = best_y.saturating_sub(step + 2);
-    let fine_end = (best_y + step + 2).min(orig_y);
-    let mut best_fine_y = best_y;
-    let mut best_fine_err = f32::MAX;
-
-    for fy in fine_start..=fine_end {
-        let mut sum = 0.0f32;
-        let mut cnt = 0u32;
-        for dy in 0..sh {
-            let p_off = (orig_y + dy) * w;
-            let c_off = (fy + dy) * w;
-            let mut x = 0usize;
-            while x < w {
-                sum += (prev_body[p_off + x] - curr_body[c_off + x]).abs();
-                cnt += 1;
-                x += 2;
+    // Sort by strip error and pick up to 8 well-separated candidate shifts (including local minima)
+    coarse.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut top_shifts: Vec<usize> = Vec::with_capacity(8);
+    for (shift, _) in coarse {
+        if top_shifts.iter().all(|&s| s.abs_diff(shift) >= 12) {
+            top_shifts.push(shift);
+            if top_shifts.len() >= 8 {
+                break;
             }
         }
-        let err = sum / (cnt.max(1) as f32);
-        if err < best_fine_err {
-            best_fine_err = err;
-            best_fine_y = fy;
+    }
+    if top_shifts.is_empty() {
+        return (0, 1.0);
+    }
+
+    // 2. Verify each candidate shift over the ENTIRE overlapping region!
+    // This completely prevents off-by-N-row errors on repetitive tables.
+    let mut best_shift = top_shifts[0];
+    let mut best_full_mae = f64::MAX;
+    for &cand_shift in &top_shifts {
+        let mae = full_overlap_mae(prev_body, curr_body, w, h, cand_shift, 4, 4);
+        if mae < best_full_mae {
+            best_full_mae = mae;
+            best_shift = cand_shift;
         }
     }
 
-    let shift = orig_y.saturating_sub(best_fine_y);
-    (shift, (best_fine_err as f64) / 255.0)
+    // 3. Fine 1px refinement around best_shift using dense full-overlap verification
+    let max_shift = h.saturating_sub(24);
+    let fine_start = best_shift.saturating_sub(step + 2);
+    let fine_end = (best_shift + step + 2).min(max_shift);
+    let mut refined_shift = best_shift;
+    let mut refined_mae = f64::MAX;
+
+    for s in fine_start..=fine_end {
+        let mae = full_overlap_mae(prev_body, curr_body, w, h, s, 2, 2);
+        if mae < refined_mae {
+            refined_mae = mae;
+            refined_shift = s;
+        }
+    }
+
+    (refined_shift, refined_mae)
 }
 
 pub struct ScrollStitcher {
@@ -562,6 +613,62 @@ mod tests {
         // Every page must have identical uniform dimensions (w x w)
         for p in &pages {
             assert_eq!(p.dimensions(), (w, w));
+        }
+    }
+
+    #[test]
+    fn test_repetitive_long_table_stitching_accuracy() {
+        // Simulate a long table where every 38px row has identical grid lines & borders,
+        // differing only in small unique cell marks per row.
+        let w = 480u32;
+        let row_h = 38u32;
+        let num_rows = 30u32;
+        let doc_h = row_h * num_rows;
+        let vh = 380u32;
+
+        let mut doc = RgbaImage::from_pixel(w, doc_h, Rgba([252, 251, 248, 255]));
+        for r in 0..num_rows {
+            let y0 = r * row_h;
+            // Identical horizontal border + vertical column borders
+            for x in 10..(w - 30) {
+                doc.put_pixel(x, y0, Rgba([210, 204, 194, 255]));
+            }
+            for &cx in &[10u32, 90, 200, 320, w - 31] {
+                for y in y0..(y0 + row_h) {
+                    doc.put_pixel(cx, y, Rgba([210, 204, 194, 255]));
+                }
+            }
+            // Unique compact cell glyph pattern per row (binary-like blocks)
+            for bit in 0..6u32 {
+                if ((r + 1) & (1 << bit)) != 0 {
+                    let bx = 110 + bit * 28;
+                    for dy in 12..24 {
+                        for dx in 0..16 {
+                            doc.put_pixel(bx + dx, y0 + dy, Rgba([30, 30, 28, 255]));
+                        }
+                    }
+                }
+            }
+        }
+
+        let cfg = CaptureConfig::default();
+        let mut stitcher = ScrollStitcher::new(cfg);
+        let shifts = [0u32, 114, 228, 342, 494];
+        for (i, &sy) in shifts.iter().enumerate() {
+            let view = imageops::crop_imm(&doc, 0, sy, w, vh).to_image();
+            let res = stitcher.process_frame(&view);
+            if i == 0 {
+                assert_eq!(res.status, StitchStatus::Initialized);
+            } else {
+                assert_eq!(res.status, StitchStatus::Stitched);
+                let expected_dy = sy - shifts[i - 1];
+                assert!(
+                    (res.shift_px as i32 - expected_dy as i32).abs() <= 1,
+                    "row shift mismatch: got {}, expected {}",
+                    res.shift_px,
+                    expected_dy
+                );
+            }
         }
     }
 }

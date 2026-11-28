@@ -495,7 +495,13 @@ async fn start_region_selection(
 fn close_all_selectors(app: &AppHandle) {
     for (label, win) in app.webview_windows() {
         if label.starts_with("selector-") {
-            let _ = win.close();
+            // Immediately make invisible & click-through so underlying app receives scroll/click events right away
+            let _ = win.set_ignore_cursor_events(true);
+            let _ = win.hide();
+            let win_c = win.clone();
+            let _ = app.run_on_main_thread(move || {
+                let _ = win_c.destroy();
+            });
         }
     }
 }
@@ -529,6 +535,8 @@ async fn confirm_region(
     region: CaptureRegion,
 ) -> Result<(), String> {
     close_all_selectors(&app);
+    // Wait briefly so the selector overlay is completely gone before auto-scroll/capture starts
+    std::thread::sleep(std::time::Duration::from_millis(140));
 
     let cfg = state.persisted.lock().unwrap().config.clone();
     let ts = Local::now().format("%Y%m%d_%H%M%S").to_string();

@@ -50,10 +50,25 @@ jobs:
       - name: Build Tauri release bundle
         run: npm run tauri build
 
-      - name: Ad-hoc codesign macOS app bundle & package DMG with Applications link
+      - name: Codesign macOS app bundle & package DMG with Applications link
         if: matrix.platform == 'macos-latest'
+        env:
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
-          codesign --force --deep --sign - src-tauri/target/release/bundle/macos/FolioSnap.app
+          if [ -n "$MACOS_SIGN_P12" ] && [ -n "$MACOS_SIGN_IDENTITY" ]; then
+            echo "$MACOS_SIGN_P12" | base64 --decode > cert.p12
+            security create-keychain -p ci_temp_pass build.keychain
+            security default-keychain -s build.keychain
+            security unlock-keychain -p ci_temp_pass build.keychain
+            security import cert.p12 -k build.keychain -P "$MACOS_SIGN_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci_temp_pass build.keychain
+            codesign --force --deep --sign "$MACOS_SIGN_IDENTITY" src-tauri/target/release/bundle/macos/FolioSnap.app
+            rm -f cert.p12
+          else
+            codesign --force --deep --sign - src-tauri/target/release/bundle/macos/FolioSnap.app
+          fi
           rm -rf dmg_stage src-tauri/target/release/bundle/dmg/*.dmg
           mkdir -p dmg_stage
           cp -R src-tauri/target/release/bundle/macos/FolioSnap.app dmg_stage/
