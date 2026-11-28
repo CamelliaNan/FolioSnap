@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PPT 切页演示台 · 素拓测试专用</title>
+  <style>
+    :root {
+      --bg: #e7e3db;
+      --slide-bg: #fdfcfa;
+      --ink: #1e1d1b;
+      --muted: #5e5a53;
+      --line: #e2dcd2;
+      --navy: #243b55;
+      --green: #2d6a4f;
+      --red: #b83b3b;
+      --amber: #b7791f;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      gap: 14px;
+    }
+    .toolbar {
+      width: min(960px, 100%);
+      background: #f6f4ef;
+      border: 1px solid #ccc5b9;
+      padding: 8px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13px;
+      box-shadow: 0 3px 10px rgba(35,30,24,0.08);
+    }
+    .toolbar-group { display: flex; align-items: center; gap: 10px; }
+    button {
+      background: #fdfcfa;
+      border: 1px solid #ccc5b9;
+      padding: 5px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink);
+      cursor: pointer;
+    }
+    button:hover { background: #ebe6dd; }
+    button.active { background: var(--navy); color: #fdfcfa; border-color: var(--navy); }
+    label { display: flex; align-items: center; gap: 5px; cursor: pointer; font-size: 12.5px; color: var(--muted); }
+
+    /* 16:9 PPT Stage — 框选这个区域即可 */
+    .stage {
+      position: relative;
+      width: min(960px, 100%);
+      aspect-ratio: 16 / 9;
+      background: var(--slide-bg);
+      border: 1px solid #ccc5b9;
+      box-shadow: 0 10px 28px rgba(35,30,24,0.16);
+      overflow: hidden;
+    }
+    .slide {
+      position: absolute;
+      inset: 0;
+      padding: 46px 56px;
+      display: none;
+      flex-direction: column;
+      justify-content: space-between;
+      background: var(--slide-bg);
+    }
+    .slide.active { display: flex; }
+
+    /* White flash overlay to demonstrate FolioSnap's white-screen filtering */
+    .white-flash {
+      position: absolute;
+      inset: 0;
+      background: #ffffff;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 20;
+    }
+    .white-flash.show { opacity: 1; }
+
+    .tag {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      color: #fdfcfa;
+      background: var(--navy);
+      padding: 4px 10px;
+      margin-bottom: 14px;
+    }
+    .tag.green { background: var(--green); }
+    .tag.red { background: var(--red); }
+    .tag.amber { background: var(--amber); }
+
+    h1 { font-size: 38px; line-height: 1.25; color: var(--ink); margin-bottom: 14px; }
+    h2 { font-size: 28px; line-height: 1.3; color: var(--ink); margin-bottom: 18px; border-bottom: 2px solid var(--line); padding-bottom: 10px; }
+    p.lead { font-size: 17px; color: var(--muted); line-height: 1.7; max-width: 720px; }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; flex: 1; align-items: center; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .card {
+      background: #f6f4ef;
+      border: 1px solid var(--line);
+      padding: 18px 20px;
+    }
+    .card h3 { font-size: 16px; color: var(--navy); margin-bottom: 8px; }
+    .card p { font-size: 14px; color: var(--muted); line-height: 1.6; }
+    .big-num { font-size: 40px; font-weight: 800; color: var(--navy); font-family: Consolas, monospace; margin-bottom: 4px; }
+    .big-num.green { color: var(--green); }
+    .big-num.red { color: var(--red); }
+
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { border: 1px solid var(--line); padding: 10px 14px; text-align: left; }
+    th { background: #f0ede6; color: var(--navy); font-weight: 700; }
+    td.mono { font-family: Consolas, monospace; font-weight: 600; }
+
+    .poem {
+      font-size: 24px;
+      line-height: 2.1;
+      letter-spacing: 2px;
+      color: var(--ink);
+      border-left: 4px solid var(--red);
+      padding-left: 24px;
+      margin: 12px 0;
+    }
+    .slide-footer {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: #8a847a;
+      border-top: 1px solid var(--line);
+      padding-top: 10px;
+    }
+    .hint { font-size: 12px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <button id="btn-prev">← 上一页</button>
+      <span id="page-num" style="font-weight:700;min-width:64px;text-align:center;">1 / 8</span>
+      <button id="btn-next">下一页 →</button>
+    </div>
+    <div class="toolbar-group">
+      <label><input type="checkbox" id="cb-white" checked /> 切页时模拟 300ms 白屏过渡</label>
+      <button id="btn-auto">自动翻页 (每2.2秒)</button>
+    </div>
+  </div>
+
+  <div class="stage" id="stage">
+    <div class="white-flash" id="white-flash"></div>
+
+    <!-- Slide 1 -->
+    <section class="slide active">
+      <div>
+        <span class="tag">PUBLIC DOMAIN · DEMO DECK</span>
+        <h1>数学常数与古典序列图鉴</h1>
+        <p class="lead">本演示文稿完全使用公有领域数学知识与古典诗词编排，无任何版权限制，专用于测试「素拓 · FolioSnap」的翻页注视自动截取、白屏过滤与回翻去重能力。</p>
+      </div>
+      <div class="grid-3">
+        <div class="card"><div class="big-num">08</div><p>精选演示页面，包含数据表、图表、数列与诗词排版</p></div>
+        <div class="card"><div class="big-num green">300ms</div><p>可开关白屏过渡，验证自动忽略空白加载页</p></div>
+        <div class="card"><div class="big-num red">16:9</div><p>标准宽屏比例，框选下方纯框内画面即可测试</p></div>
+      </div>
+      <div class="slide-footer"><span>素拓演示课件 · Slide Deck Demo</span><span>01 / 08</span></div>
+    </section>
+
+    <!-- Slide 2 -->
+    <section class="slide">
+      <div>
+        <span class="tag green">CHAPTER 01 · PRIMES</span>
+        <h2>前 25 个素数分布表（1 ~ 100）</h2>
+        <table>
+          <thead><tr><th>区间</th><th>素数列表</th><th>个数</th><th>密度</th></tr></thead>
+          <tbody>
+            <tr><td>01 – 20</td><td class="mono">2, 3, 5, 7, 11, 13, 17, 19</td><td class="mono">8</td><td class="mono">40.0%</td></tr>
+            <tr><td>21 – 40</td><td class="mono">23, 29, 31, 37</td><td class="mono">4</td><td class="mono">20.0%</td></tr>
+            <tr><td>41 – 60</td><td class="mono">41, 43, 47, 53, 59</td><td class="mono">5</td><td class="mono">25.0%</td></tr>
+            <tr><td>61 – 80</td><td class="mono">61, 67, 71, 73, 79</td><td class="mono">5</td><td class="mono">25.0%</td></tr>
+            <tr><td>81 – 100</td><td class="mono">83, 89, 97</td><td class="mono">3</td><td class="mono">15.0%</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="slide-footer"><span>素数定理：π(x) ~ x / ln(x)</span><span>02 / 08</span></div>
+    </section>
+
+    <!-- Slide 3 -->
+    <section class="slide">
+      <div>
+        <span class="tag">CHAPTER 02 · FIBONACCI</span>
+        <h2>斐波那契数列与黄金比例收敛</h2>
+        <div class="grid-2">
+          <div>
+            <table>
+              <thead><tr><th>n</th><th>F(n)</th><th>F(n) / F(n-1)</th></tr></thead>
+              <tbody>
+                <tr><td class="mono">5</td><td class="mono">5</td><td class="mono">1.66667</td></tr>
+                <tr><td class="mono">7</td><td class="mono">13</td><td class="mono">1.62500</td></tr>
+                <tr><td class="mono">9</td><td class="mono">34</td><td class="mono">1.61905</td></tr>
+                <tr><td class="mono">11</td><td class="mono">89</td><td class="mono">1.61818</td></tr>
+                <tr><td class="mono">13</td><td class="mono">233</td><td class="mono">1.61806</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="big-num">1.6180339</div>
+            <h3>黄金分割常数 φ</h3>
+            <p>随着项数 n 增大，相邻两项比值迅速收敛于 (1 + √5) / 2 ≈ 1.6180339887，广泛出现在向日葵螺线与建筑比例中。</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>递推公式：F(n) = F(n-1) + F(n-2)</span><span>03 / 08</span></div>
+    </section>
+
+    <!-- Slide 4 -->
+    <section class="slide">
+      <div>
+        <span class="tag amber">CHAPTER 03 · CONSTANTS</span>
+        <h2>五大经典无理数与超越数</h2>
+        <div class="grid-3">
+          <div class="card"><div class="big-num">3.14159</div><h3>圆周率 π</h3><p>圆的周长与直径之比，祖冲之曾将其精确推算至小数点后七位。</p></div>
+          <div class="card"><div class="big-num green">2.71828</div><h3>自然常数 e</h3><p>连续复利与微积分的核心底数，满足 (eˣ)' = eˣ。</p></div>
+          <div class="card"><div class="big-num red">1.41421</div><h3>根号二 √2</h3><p>A4 纸张长宽比标准，对折后依然保持完全相同的纵横比例。</p></div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>欧拉恒等式：e^(iπ) + 1 = 0</span><span>04 / 08</span></div>
+    </section>
+
+    <!-- Slide 5 -->
+    <section class="slide">
+      <div>
+        <span class="tag red">CHAPTER 04 · PUBLIC DOMAIN POETRY</span>
+        <h2>古典名篇排版测试：登鹳雀楼</h2>
+        <div class="poem">
+          白日依山尽，黄河入海流。<br />
+          欲穷千里目，更上一层楼。
+        </div>
+        <p class="lead" style="font-size:15px;">唐 · 王之涣（公有领域作品）。本页用于测试高留白率文字页在「白屏过滤阈值 97.5%」下能否被准确识别并正常截取。</p>
+      </div>
+      <div class="slide-footer"><span>中文汉字清晰度与留白阈值校验页</span><span>05 / 08</span></div>
+    </section>
+
+    <!-- Slide 6 -->
+    <section class="slide">
+      <div>
+        <span class="tag green">CHAPTER 05 · COMPLEXITY</span>
+        <h2>常见排序算法时间复杂度速查</h2>
+        <table>
+          <thead><tr><th>算法名称</th><th>平均时间复杂度</th><th>最坏时间复杂度</th><th>空间复杂度</th><th>稳定性</th></tr></thead>
+          <tbody>
+            <tr><td>快速排序 (QuickSort)</td><td class="mono">O(n log n)</td><td class="mono">O(n²)</td><td class="mono">O(log n)</td><td>不稳定</td></tr>
+            <tr><td>归并排序 (MergeSort)</td><td class="mono">O(n log n)</td><td class="mono">O(n log n)</td><td class="mono">O(n)</td><td>稳定</td></tr>
+            <tr><td>堆排序 (HeapSort)</td><td class="mono">O(n log n)</td><td class="mono">O(n log n)</td><td class="mono">O(1)</td><td>不稳定</td></tr>
+            <tr><td>插入排序 (Insertion)</td><td class="mono">O(n²)</td><td class="mono">O(n²)</td><td class="mono">O(1)</td><td>稳定</td></tr>
+            <tr><td>TimSort (Python/Rust)</td><td class="mono">O(n log n)</td><td class="mono">O(n log n)</td><td class="mono">O(n)</td><td>稳定</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="slide-footer"><span>计算机科学基础参考表</span><span>06 / 08</span></div>
+    </section>
+
+    <!-- Slide 7 -->
+    <section class="slide">
+      <div>
+        <span class="tag">CHAPTER 06 · VISUAL CHART</span>
+        <h2>二进制幂次增长柱状图（2¹ ~ 2¹⁰）</h2>
+        <svg viewBox="0 0 820 250" style="width:100%;height:240px;background:#f6f4ef;border:1px solid #e2dcd2;">
+          <line x1="50" y1="210" x2="790" y2="210" stroke="#8a847a" stroke-width="1.5" />
+          <g fill="#243b55" font-family="Consolas" font-size="12" text-anchor="middle">
+            <rect x="70" y="206" width="44" height="4" /><text x="92" y="228">2¹=2</text>
+            <rect x="142" y="204" width="44" height="6" /><text x="164" y="228">2²=4</text>
+            <rect x="214" y="200" width="44" height="10" /><text x="236" y="228">2³=8</text>
+            <rect x="286" y="194" width="44" height="16" /><text x="308" y="228">2⁴=16</text>
+            <rect x="358" y="184" width="44" height="26" /><text x="380" y="228">2⁵=32</text>
+            <rect x="430" y="168" width="44" height="42" /><text x="452" y="228">2⁶=64</text>
+            <rect x="502" y="142" width="44" height="68" fill="#2b5b84" /><text x="524" y="228">2⁷=128</text>
+            <rect x="574" y="106" width="44" height="104" fill="#2d6a4f" /><text x="596" y="228">2⁸=256</text>
+            <rect x="646" y="64" width="44" height="146" fill="#b7791f" /><text x="668" y="228">2⁹=512</text>
+            <rect x="718" y="26" width="44" height="184" fill="#b83b3b" /><text x="740" y="228">2¹⁰=1024</text>
+          </g>
+        </svg>
+      </div>
+      <div class="slide-footer"><span>指数增长可视化测试页</span><span>07 / 08</span></div>
+    </section>
+
+    <!-- Slide 8 -->
+    <section class="slide">
+      <div>
+        <span class="tag red">END OF DECK</span>
+        <h1>演示结束 · 感谢观看</h1>
+        <p class="lead">现在可以尝试按 <b>← 上一页</b> 回翻几页，验证素拓的「回翻去重」是否自动跳过已截页面；全部完成后按 <b>F9</b> 即可在复核画廊中一键导出多页 PDF。</p>
+      </div>
+      <div class="card">
+        <h3>快速操作提示</h3>
+        <p>本页面支持键盘 <b>← / → / 空格键</b> 翻页；上方可随时开关「白屏过渡模拟」与「自动翻页」。</p>
+      </div>
+      <div class="slide-footer"><span>素拓演示课件 · 完</span><span>08 / 08</span></div>
+    </section>
+  </div>
+
+  <div class="hint">提示：用「素拓」的翻页模式框选中间 16:9 白色画布区域，然后按键盘 → 或点击「自动翻页」即可演示全自动截取。</div>
+
+  <script>
+    const slides = Array.from(document.querySelectorAll(".slide"));
+    const pageNum = document.getElementById("page-num");
+    const whiteFlash = document.getElementById("white-flash");
+    const cbWhite = document.getElementById("cb-white");
+    const btnAuto = document.getElementById("btn-auto");
+    let idx = 0;
+    let timer = null;
+
+    function goTo(next) {
+      const target = (next + slides.length) % slides.length;
+      if (target === idx) return;
+      const apply = () => {
+        slides[idx].classList.remove("active");
+        idx = target;
+        slides[idx].classList.add("active");
+        pageNum.textContent = `${idx + 1} / ${slides.length}`;
+      };
+      if (cbWhite.checked) {
+        whiteFlash.classList.add("show");
+        setTimeout(() => {
+          apply();
+          whiteFlash.classList.remove("show");
+        }, 300);
+      } else {
+        apply();
+      }
+    }
+
+    document.getElementById("btn-prev").onclick = () => goTo(idx - 1);
+    document.getElementById("btn-next").onclick = () => goTo(idx + 1);
+    btnAuto.onclick = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+        btnAuto.classList.remove("active");
+        btnAuto.textContent = "自动翻页 (每2.2秒)";
+      } else {
+        btnAuto.classList.add("active");
+        btnAuto.textContent = "停止自动翻页";
+        timer = setInterval(() => {
+          if (idx === slides.length - 1) {
+            clearInterval(timer);
+            timer = null;
+            btnAuto.classList.remove("active");
+            btnAuto.textContent = "自动翻页 (每2.2秒)";
+          } else {
+            goTo(idx + 1);
+          }
+        }, 2200);
+      }
+    };
+
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight" || e.key === " ") { e.preventDefault(); goTo(idx + 1); }
+      if (e.key === "ArrowLeft") { e.preventDefault(); goTo(idx - 1); }
+    });
+  </script>
+</body>
+</html>
