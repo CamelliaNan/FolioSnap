@@ -381,11 +381,15 @@ fn open_folder(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn load_image_data_url(path: String, max_width: Option<u32>) -> Result<String, String> {
-    let img = image::open(&path)
-        .map_err(|e| format!("读取图片失败: {e}"))?
-        .to_rgba8();
-    capture::encode_rgba_data_url(&img, max_width, Some(88))
+async fn load_image_data_url(path: String, max_width: Option<u32>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let img = image::open(&path)
+            .map_err(|e| format!("读取图片失败: {e}"))?
+            .to_rgba8();
+        capture::encode_rgba_data_url(&img, max_width, Some(85))
+    })
+    .await
+    .map_err(|e| format!("解码任务中断: {e}"))?
 }
 
 #[tauri::command]
@@ -709,14 +713,22 @@ async fn finish_monitoring(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<ReviewPayload>, String> {
-    if let Some(win) = app.get_webview_window("border") {
-        let _ = win.close();
-    }
-    if let Some(win) = app.get_webview_window("minibar") {
-        let _ = win.close();
+    // Signal worker to stop FIRST so it exits immediately while windows close
+    let sess_opt = state.active_session.lock().unwrap().take();
+    if let Some(ref sess) = sess_opt {
+        sess.stop_flag.store(true, Ordering::Relaxed);
     }
 
-    let sess_opt = state.active_session.lock().unwrap().take();
+    for label in ["border", "minibar"] {
+        if let Some(win) = app.get_webview_window(label) {
+            let _ = win.hide();
+            let win_c = win.clone();
+            let _ = app.run_on_main_thread(move || {
+                let _ = win_c.destroy();
+            });
+        }
+    }
+
     let Some(mut sess) = sess_opt else {
         if let Some(main_win) = app.get_webview_window("main") {
             let _ = main_win.show();
@@ -724,9 +736,11 @@ async fn finish_monitoring(
         return Ok(None);
     };
 
-    sess.stop_flag.store(true, Ordering::Relaxed);
     if let Some(handle) = sess.join_handle.take() {
-        let _ = handle.join();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = handle.join();
+        })
+        .await;
     }
 
     let region_aspect = {

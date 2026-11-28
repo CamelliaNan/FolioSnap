@@ -83,34 +83,38 @@ export async function renderMiniBarView(root: HTMLElement, mode: "page" | "scrol
   await listen("hotkey-finish", () => void invoke("finish_monitoring"));
   await listen("scroll-auto-finished", () => void invoke("finish_monitoring"));
 
-  // Sync current state immediately in case Frame 1 was captured before this WebView finished mounting
-  try {
-    const live = await invoke<{
-      isScroll: boolean;
-      count: number;
-      totalHeight: number;
-      stitchCount: number;
-      statusText: string;
-      statusColor: string;
-      thumbDataUrl: string;
-    } | null>("get_monitor_live_state");
-    if (live) {
-      statusText.textContent = live.statusText;
-      dot.style.background = live.statusColor;
-      if (live.isScroll) {
-        if (live.stitchCount > 0) {
-          badge.textContent = `${live.totalHeight} px · ${live.stitchCount} 段`;
+  // Sync current state immediately (plus a quick 180ms follow-up) in case Frame 1 was captured during WebView mount
+  const syncLiveState = async () => {
+    try {
+      const live = await invoke<{
+        isScroll: boolean;
+        count: number;
+        totalHeight: number;
+        stitchCount: number;
+        statusText: string;
+        statusColor: string;
+        thumbDataUrl: string;
+      } | null>("get_monitor_live_state");
+      if (live) {
+        statusText.textContent = live.statusText;
+        dot.style.background = live.statusColor;
+        if (live.isScroll) {
+          if (live.stitchCount > 0) {
+            badge.textContent = `${live.totalHeight} px · ${live.stitchCount} 段`;
+          }
+        } else if (live.count > 0) {
+          badge.textContent = `已截 ${live.count} 张`;
         }
-      } else if (live.count > 0) {
-        badge.textContent = `已截 ${live.count} 张`;
+        if (live.thumbDataUrl) {
+          thumbBox.innerHTML = `<img src="${live.thumbDataUrl}" />`;
+        }
       }
-      if (live.thumbDataUrl) {
-        thumbBox.innerHTML = `<img src="${live.thumbDataUrl}" />`;
-      }
+    } catch {
+      // Ignore if session already ended
     }
-  } catch {
-    // Ignore if session already ended
-  }
+  };
+  await syncLiveState();
+  window.setTimeout(() => void syncLiveState(), 180);
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {

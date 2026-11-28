@@ -1,7 +1,7 @@
 //! Pure-Rust slide change detector: white-screen filter, stability debounce, and 16x16 dHash dedup.
 
 use crate::config::CaptureConfig;
-use image::{imageops::FilterType, GrayImage, RgbaImage};
+use image::{GrayImage, RgbaImage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MonitorState {
@@ -93,16 +93,32 @@ pub fn compute_change_ratio(a: &GrayImage, b: &GrayImage, pixel_diff: i16) -> f6
     (changed as f64) / (ra.len() as f64)
 }
 
-/// 256-bit (16x16) difference hash stored as four u64 words.
+/// Fast 256-bit (16x16) difference hash stored as four u64 words (zero-clone direct stride sampling).
 pub fn compute_dhash(rgba: &RgbaImage) -> [u64; 4] {
-    let gray = image::DynamicImage::ImageRgba8(rgba.clone()).into_luma8();
-    let small = image::imageops::resize(&gray, 17, 16, FilterType::Triangle);
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return [0u64; 4];
+    }
+    let raw = rgba.as_raw();
+    let mut small = [0u8; 17 * 16];
+    for y in 0..16usize {
+        let sy = (y * (h as usize)) / 16;
+        let row_off = sy * (w as usize) * 4;
+        for x in 0..17usize {
+            let sx = (x * (w as usize)) / 17;
+            let idx = row_off + sx * 4;
+            let r = raw[idx] as u32;
+            let g = raw[idx + 1] as u32;
+            let b = raw[idx + 2] as u32;
+            small[y * 17 + x] = ((77 * r + 150 * g + 29 * b) >> 8) as u8;
+        }
+    }
     let mut bits = [0u64; 4];
     let mut idx = 0usize;
-    for y in 0..16u32 {
-        for x in 0..16u32 {
-            let left = small.get_pixel(x, y)[0];
-            let right = small.get_pixel(x + 1, y)[0];
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let left = small[y * 17 + x];
+            let right = small[y * 17 + x + 1];
             if right > left {
                 bits[idx / 64] |= 1u64 << (idx % 64);
             }
@@ -215,8 +231,8 @@ impl FrameMonitorStateMachine {
         }
 
         let stability_s = (self.config.stability_ms as f64) / 1000.0;
-        let max_wait_s = (stability_s * 3.0).max(0.85);
-        let stable_thresh = self.config.stability_max_diff.max(0.005);
+        let max_wait_s = (stability_s * 2.0).max(0.55);
+        let stable_thresh = self.config.stability_max_diff.max(0.008);
 
         if self.change_started_s.is_none() {
             self.change_started_s = Some(timestamp_s);

@@ -176,8 +176,9 @@ mod win_gdi {
             }
             let old = SelectObject(mem_dc, hbm);
             let ok = BitBlt(mem_dc, 0, 0, w, h, screen_dc, abs_x, abs_y, SRCCOPY);
+            // MSDN: The bitmap MUST NOT be selected into a DC when calling GetDIBits!
+            SelectObject(mem_dc, old);
             if ok == 0 {
-                SelectObject(mem_dc, old);
                 DeleteObject(hbm);
                 DeleteDC(mem_dc);
                 ReleaseDC(std::ptr::null_mut(), screen_dc);
@@ -208,7 +209,7 @@ mod win_gdi {
 
             let mut bgra = vec![0u8; (width as usize) * (height as usize) * 4];
             let lines = GetDIBits(
-                mem_dc,
+                screen_dc,
                 hbm,
                 0,
                 height,
@@ -217,7 +218,6 @@ mod win_gdi {
                 DIB_RGB_COLORS,
             );
 
-            SelectObject(mem_dc, old);
             DeleteObject(hbm);
             DeleteDC(mem_dc);
             ReleaseDC(std::ptr::null_mut(), screen_dc);
@@ -242,7 +242,12 @@ pub fn encode_rgba_data_url(img: &RgbaImage, max_w: Option<u32>, jpeg_quality: O
             let mh = ((img.height() as f64) * (mw as f64 / img.width() as f64))
                 .round()
                 .max(1.0) as u32;
-            imageops::resize(img, mw, mh, imageops::FilterType::Triangle)
+            let filter = if mw <= 320 {
+                imageops::FilterType::Nearest
+            } else {
+                imageops::FilterType::Triangle
+            };
+            imageops::resize(img, mw, mh, filter)
         } else {
             img.clone()
         }
@@ -279,11 +284,25 @@ pub fn capture_all_monitor_snapshots() -> Result<Vec<MonitorSnapshot>, String> {
     let monitors = Monitor::all().map_err(|e| format!("获取显示器列表失败: {e}"))?;
     let mut snapshots = Vec::with_capacity(monitors.len());
     for mon in monitors {
-        let img = mon.capture_image().map_err(|e| format!("截屏失败: {e}"))?;
-        let data_url = encode_rgba_data_url(&img, None, Some(96))?;
         let x = mon.x().map_err(|e| e.to_string())?;
         let y = mon.y().map_err(|e| e.to_string())?;
         let scale = mon.scale_factor().unwrap_or(1.0).max(0.5);
+
+        #[cfg(target_os = "windows")]
+        let img = {
+            let mw = mon.width().unwrap_or(0);
+            let mh = mon.height().unwrap_or(0);
+            if mw > 0 && mh > 0 {
+                win_gdi::capture_region_gdi(x, y, mw, mh)
+                    .or_else(|_| mon.capture_image().map_err(|e| format!("截屏失败: {e}")))?
+            } else {
+                mon.capture_image().map_err(|e| format!("截屏失败: {e}"))?
+            }
+        };
+        #[cfg(not(target_os = "windows"))]
+        let img = mon.capture_image().map_err(|e| format!("截屏失败: {e}"))?;
+
+        let data_url = encode_rgba_data_url(&img, None, Some(92))?;
 
         // On macOS, xcap mon.x()/y()/width()/height() are in logical points while capture_image() is Retina physical pixels.
         // On Windows, xcap mon.x()/y() and capture_image() are in physical pixels.
@@ -371,10 +390,12 @@ fn save_rgba_image(img: &RgbaImage, path: &Path, format: &str, jpeg_quality: u8)
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    // Encode entirely into an in-memory buffer first, then write with a single OS syscall.
+    // Avoids thousands of unbuffered Win32 WriteFile syscalls from PngEncoder/JpegEncoder.
+    let mut out_buf = Vec::with_capacity((img.width() as usize) * (img.height() as usize));
     if format.eq_ignore_ascii_case("JPEG") {
         let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
-        let mut file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-        let mut enc = JpegEncoder::new_with_quality(&mut file, jpeg_quality);
+        let mut enc = JpegEncoder::new_with_quality(&mut out_buf, jpeg_quality);
         enc.encode(
             rgb.as_raw(),
             rgb.width(),
@@ -383,8 +404,7 @@ fn save_rgba_image(img: &RgbaImage, path: &Path, format: &str, jpeg_quality: u8)
         )
         .map_err(|e| e.to_string())?;
     } else {
-        let mut file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-        let enc = PngEncoder::new_with_quality(&mut file, CompressionType::Fast, PngFilterType::NoFilter);
+        let enc = PngEncoder::new_with_quality(&mut out_buf, CompressionType::Fast, PngFilterType::NoFilter);
         enc.write_image(
             img.as_raw(),
             img.width(),
@@ -393,6 +413,7 @@ fn save_rgba_image(img: &RgbaImage, path: &Path, format: &str, jpeg_quality: u8)
         )
         .map_err(|e| e.to_string())?;
     }
+    std::fs::write(path, &out_buf).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -439,6 +460,14 @@ pub fn spawn_page_worker(
     let prefix = config.filename_prefix.clone();
 
     let handle = thread::spawn(move || {
+        // Dedicated background disk-saver thread so PNG encoding/disk I/O NEVER stalls the capture loop!
+        let (save_tx, save_rx) = std::sync::mpsc::channel::<(RgbaImage, PathBuf, String, u8)>();
+        let saver_handle = thread::spawn(move || {
+            while let Ok((img, path, fmt, q)) = save_rx.recv() {
+                let _ = save_rgba_image(&img, &path, &fmt, q);
+            }
+        });
+
         let mut sm = FrameMonitorStateMachine::new(config.clone());
         let mut cached_mon: Option<Monitor> = None;
         let start_instant = Instant::now();
@@ -464,6 +493,37 @@ pub fn spawn_page_worker(
 
         emit_status("监控中，等待画面变化", "#2D6A4F");
 
+        let mut enqueue_slide = |rgba: RgbaImage, status_after: (&str, &str)| {
+            let (p, cnt) = {
+                let mut guard = paths_c.lock().unwrap();
+                let idx = guard.len() + 1;
+                let ext = if config.image_format.eq_ignore_ascii_case("JPEG") {
+                    "jpg"
+                } else {
+                    "png"
+                };
+                let p = dir_c.join(format!("{}{:03}.{}", config.filename_prefix, idx, ext));
+                guard.push(p.clone());
+                (p, guard.len())
+            };
+            let thumb = encode_rgba_data_url(&rgba, Some(160), Some(75)).unwrap_or_default();
+            let _ = save_tx.send((rgba, p.clone(), config.image_format.clone(), config.jpeg_quality));
+            {
+                let mut st = live_c.lock().unwrap();
+                st.count = cnt;
+                st.thumb_data_url = thumb.clone();
+            }
+            let _ = app.emit(
+                "slide-captured",
+                SlideCapturedEvent {
+                    path: p.to_string_lossy().to_string(),
+                    count: cnt,
+                    thumb_data_url: thumb,
+                },
+            );
+            emit_status(status_after.0, status_after.1);
+        };
+
         while !stop_c.load(Ordering::Relaxed) {
             let loop_t0 = Instant::now();
             let now_s = start_instant.elapsed().as_secs_f64();
@@ -474,77 +534,13 @@ pub fn spawn_page_worker(
             if do_manual {
                 if let Ok(rgba) = grab_region_with_cache(&region, &mut cached_mon) {
                     sm.register_manual_capture(&rgba);
-                    let count = {
-                        let mut guard = paths_c.lock().unwrap();
-                        let idx = guard.len() + 1;
-                        let ext = if config.image_format.eq_ignore_ascii_case("JPEG") {
-                            "jpg"
-                        } else {
-                            "png"
-                        };
-                        let p = dir_c.join(format!("{}{:03}.{}", config.filename_prefix, idx, ext));
-                        if save_rgba_image(&rgba, &p, &config.image_format, config.jpeg_quality).is_ok() {
-                            guard.push(p.clone());
-                            Some((p, guard.len()))
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some((p, cnt)) = count {
-                        let thumb = encode_rgba_data_url(&rgba, Some(160), Some(80)).unwrap_or_default();
-                        {
-                            let mut st = live_c.lock().unwrap();
-                            st.count = cnt;
-                            st.thumb_data_url = thumb.clone();
-                        }
-                        let _ = app.emit(
-                            "slide-captured",
-                            SlideCapturedEvent {
-                                path: p.to_string_lossy().to_string(),
-                                count: cnt,
-                                thumb_data_url: thumb,
-                            },
-                        );
-                        emit_status("已手动补截一张", "#2B5B84");
-                    }
+                    enqueue_slide(rgba, ("已手动补截一张", "#2B5B84"));
                 }
             } else if !is_paused {
                 if let Ok(rgba) = grab_region_with_cache(&region, &mut cached_mon) {
                     let dec = sm.process_frame(&rgba, now_s);
                     if dec.should_save {
-                        let saved = {
-                            let mut guard = paths_c.lock().unwrap();
-                            let idx = guard.len() + 1;
-                            let ext = if config.image_format.eq_ignore_ascii_case("JPEG") {
-                                "jpg"
-                            } else {
-                                "png"
-                            };
-                            let p = dir_c.join(format!("{}{:03}.{}", config.filename_prefix, idx, ext));
-                            if save_rgba_image(&rgba, &p, &config.image_format, config.jpeg_quality).is_ok() {
-                                guard.push(p.clone());
-                                Some((p, guard.len()))
-                            } else {
-                                None
-                            }
-                        };
-                        if let Some((p, cnt)) = saved {
-                            let thumb = encode_rgba_data_url(&rgba, Some(160), Some(80)).unwrap_or_default();
-                            {
-                                let mut st = live_c.lock().unwrap();
-                                st.count = cnt;
-                                st.thumb_data_url = thumb.clone();
-                            }
-                            let _ = app.emit(
-                                "slide-captured",
-                                SlideCapturedEvent {
-                                    path: p.to_string_lossy().to_string(),
-                                    count: cnt,
-                                    thumb_data_url: thumb,
-                                },
-                            );
-                            emit_status("监控中，等待画面变化", "#2D6A4F");
-                        }
+                        enqueue_slide(rgba, ("监控中，等待画面变化", "#2D6A4F"));
                     } else {
                         let color = match dec.state {
                             MonitorState::WaitingStable => "#B7791F",
@@ -559,11 +555,17 @@ pub fn spawn_page_worker(
                 emit_status("已暂停监控", "#8A847A");
             }
 
-            let elapsed = loop_t0.elapsed();
-            if elapsed < interval {
-                thread::sleep(interval - elapsed);
+            while loop_t0.elapsed() < interval {
+                if stop_c.load(Ordering::Relaxed) {
+                    break;
+                }
+                let rem = interval.saturating_sub(loop_t0.elapsed());
+                thread::sleep(rem.min(Duration::from_millis(20)));
             }
         }
+
+        drop(save_tx);
+        let _ = saver_handle.join();
     });
 
     ActiveSession {
