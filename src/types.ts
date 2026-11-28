@@ -56,6 +56,10 @@ export interface MonitorSnapshot {
   width: number;
   height: number;
   scaleFactor: number;
+  logicalX: number;
+  logicalY: number;
+  logicalW: number;
+  logicalH: number;
   dataUrl: string;
 }
 

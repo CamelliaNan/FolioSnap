@@ -27,6 +27,11 @@ pub struct MonitorSnapshot {
     pub width: u32,
     pub height: u32,
     pub scale_factor: f32,
+    /// Monitor bounds in Qt/Tauri logical points (handles macOS vs Windows coordinate conventions)
+    pub logical_x: f64,
+    pub logical_y: f64,
+    pub logical_w: f64,
+    pub logical_h: f64,
     pub data_url: String,
 }
 
@@ -98,14 +103,39 @@ pub fn capture_all_monitor_snapshots() -> Result<Vec<MonitorSnapshot>, String> {
     for mon in monitors {
         let img = mon.capture_image().map_err(|e| format!("截屏失败: {e}"))?;
         let data_url = encode_rgba_data_url(&img, None, Some(96))?;
+        let x = mon.x().map_err(|e| e.to_string())?;
+        let y = mon.y().map_err(|e| e.to_string())?;
+        let scale = mon.scale_factor().unwrap_or(1.0).max(0.5);
+
+        // On macOS, xcap mon.x()/y()/width()/height() are in logical points while capture_image() is Retina physical pixels.
+        // On Windows, xcap mon.x()/y() and capture_image() are in physical pixels.
+        #[cfg(target_os = "macos")]
+        let (logical_x, logical_y, logical_w, logical_h) = (
+            x as f64,
+            y as f64,
+            mon.width().map(|w| w as f64).unwrap_or((img.width() as f64) / (scale as f64)),
+            mon.height().map(|h| h as f64).unwrap_or((img.height() as f64) / (scale as f64)),
+        );
+        #[cfg(not(target_os = "macos"))]
+        let (logical_x, logical_y, logical_w, logical_h) = (
+            (x as f64) / (scale as f64),
+            (y as f64) / (scale as f64),
+            (img.width() as f64) / (scale as f64),
+            (img.height() as f64) / (scale as f64),
+        );
+
         snapshots.push(MonitorSnapshot {
             monitor_id: mon.id().map_err(|e| e.to_string())?,
             name: mon.name().unwrap_or_else(|_| "Display".to_string()),
-            x: mon.x().map_err(|e| e.to_string())?,
-            y: mon.y().map_err(|e| e.to_string())?,
+            x,
+            y,
             width: img.width(),
             height: img.height(),
-            scale_factor: mon.scale_factor().unwrap_or(1.0),
+            scale_factor: scale,
+            logical_x,
+            logical_y,
+            logical_w,
+            logical_h,
             data_url,
         });
     }
@@ -429,11 +459,14 @@ pub fn spawn_scroll_worker(
                     }
 
                     if let Some(enigo) = enigo_opt.as_mut() {
-                        let _ = enigo.move_mouse(
-                            region.phys_center_x,
-                            region.phys_center_y,
-                            Coordinate::Abs,
+                        #[cfg(target_os = "macos")]
+                        let (mx, my) = (
+                            (region.logical_x + region.logical_w / 2.0) as i32,
+                            (region.logical_y + region.logical_h / 2.0) as i32,
                         );
+                        #[cfg(not(target_os = "macos"))]
+                        let (mx, my) = (region.phys_center_x, region.phys_center_y);
+                        let _ = enigo.move_mouse(mx, my, Coordinate::Abs);
                         let _ = enigo.scroll(config.scroll_auto_step_notches, Axis::Vertical);
                     }
 

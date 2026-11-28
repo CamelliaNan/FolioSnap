@@ -347,6 +347,13 @@ async fn start_region_selection(
     state: State<'_, AppState>,
     config: CaptureConfig,
 ) -> Result<(), String> {
+    // Ignore duplicate selection triggers while actively monitoring or already selecting
+    if state.active_session.lock().unwrap().is_some()
+        || app.webview_windows().keys().any(|k| k.starts_with("selector-"))
+    {
+        return Ok(());
+    }
+
     // Hard pre-flight check on macOS: require Screen Recording permission BEFORE hiding main or opening selector
     let perms = check_permissions();
     if perms.is_macos && !perms.screen_recording {
@@ -402,9 +409,12 @@ async fn start_region_selection(
             .skip_taskbar(true)
             .resizable(false)
             .shadow(false)
+            .inner_size(snap.logical_w, snap.logical_h)
+            .position(snap.logical_x, snap.logical_y)
             .visible(false)
             .build()
             .map_err(|e| {
+                set_accessory_mode(&app, false);
                 if let Some(main_win) = app.get_webview_window("main") {
                     let _ = main_win.show();
                 }
@@ -414,8 +424,11 @@ async fn start_region_selection(
         let _ = win.set_visible_on_all_workspaces(true);
         // Float above Full-Screen App Spaces & macOS menu bar (NSScreenSaverWindowLevel = 1000)
         configure_fullscreen_overlay(&win, 1000);
-        let _ = win.set_position(PhysicalPosition::new(snap.x, snap.y));
-        let _ = win.set_size(PhysicalSize::new(snap.width, snap.height));
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = win.set_position(PhysicalPosition::new(snap.x, snap.y));
+            let _ = win.set_size(PhysicalSize::new(snap.width, snap.height));
+        }
         let _ = win.show();
         let _ = win.set_focus();
     }
@@ -506,7 +519,31 @@ async fn confirm_region(
     let bar_url = format!("index.html?view=minibar&mode={mode_q}");
     let bar_w = if cfg.capture_mode == CaptureMode::Page { 640.0 } else { 540.0 };
     let bar_h = 88.0;
-    let bar_y = (region.logical_y + region.logical_h + 10.0).max(12.0);
+
+    // Place mini control bar intelligently inside the target monitor so it is NEVER off-screen on full-screen captures
+    let (mon_x, mon_y, mon_w, mon_h) = {
+        let snaps = state.snapshots.lock().unwrap();
+        if let Some(s) = snaps.get(&region.monitor_id) {
+            (s.logical_x, s.logical_y, s.logical_w, s.logical_h)
+        } else {
+            (0.0, 0.0, 1440.0, 900.0)
+        }
+    };
+    let bar_x = region
+        .logical_x
+        .max(mon_x + 12.0)
+        .min((mon_x + mon_w - bar_w - 12.0).max(mon_x + 12.0));
+    let below_y = region.logical_y + region.logical_h + 10.0;
+    let above_y = region.logical_y - bar_h - 10.0;
+    let bar_y = if below_y + bar_h <= mon_y + mon_h - 12.0 {
+        below_y
+    } else if above_y >= mon_y + 44.0 {
+        above_y
+    } else {
+        // Full-screen or near-full-screen selection: float cleanly inside bottom-center
+        mon_y + mon_h - bar_h - 32.0
+    };
+
     let minibar = WebviewWindowBuilder::new(&app, "minibar", WebviewUrl::App(bar_url.into()))
         .title("FolioSnap Monitor")
         .decorations(false)
@@ -516,7 +553,7 @@ async fn confirm_region(
         .resizable(false)
         .shadow(false)
         .inner_size(bar_w, bar_h)
-        .position(region.logical_x.max(12.0), bar_y)
+        .position(bar_x, bar_y)
         .build()
         .map_err(|e| e.to_string())?;
     let _ = minibar.set_visible_on_all_workspaces(true);
@@ -755,8 +792,13 @@ pub fn run() {
                         .unwrap_or(false);
 
                     if is_custom_select {
-                        if let Some(m) = app.get_webview_window("main") {
-                            let _ = m.emit("hotkey-select", ());
+                        // Do not allow re-triggering selection while monitoring or already selecting
+                        let busy = state.active_session.lock().unwrap().is_some()
+                            || app.webview_windows().keys().any(|k| k.starts_with("selector-"));
+                        if !busy {
+                            if let Some(m) = app.get_webview_window("main") {
+                                let _ = m.emit("hotkey-select", ());
+                            }
                         }
                     } else if shortcut.matches(tauri_plugin_global_shortcut::Modifiers::empty(), Code::F7) {
                         if let Some(sess) = state.active_session.lock().unwrap().as_ref() {

@@ -71,6 +71,11 @@ export async function renderSelectorView(root: HTMLElement, monitorId: number): 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
   resizeCanvas();
+  window.addEventListener("resize", () => {
+    resizeCanvas();
+    positionToolbar();
+    render();
+  });
 
   let mode: "idle" | "drawing" | "confirming" | "moving" | "resizing" = "idle";
   let sel: Rect | null = null;
@@ -281,15 +286,14 @@ export async function renderSelectorView(root: HTMLElement, monitorId: number): 
     const relY = Math.max(0, Math.round(sel.y * scaleY()));
     const width = Math.max(1, Math.round(sel.w * scaleX()));
     const height = Math.max(1, Math.round(sel.h * scaleY()));
-    const dpr = Math.max(0.5, snap.scaleFactor || 1);
     const region: CaptureRegion = {
       monitorId: snap.monitorId,
       relX,
       relY,
       width,
       height,
-      logicalX: snap.x / dpr + sel.x,
-      logicalY: snap.y / dpr + sel.y,
+      logicalX: snap.logicalX + sel.x,
+      logicalY: snap.logicalY + sel.y,
       logicalW: sel.w,
       logicalH: sel.h,
       physCenterX: snap.x + relX + Math.round(width / 2),

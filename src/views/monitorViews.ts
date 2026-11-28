@@ -82,4 +82,10 @@ export async function renderMiniBarView(root: HTMLElement, mode: "page" | "scrol
   await listen("hotkey-pause", () => void togglePause());
   await listen("hotkey-finish", () => void invoke("finish_monitoring"));
   await listen("scroll-auto-finished", () => void invoke("finish_monitoring"));
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      void invoke("finish_monitoring");
+    }
+  });
 }
